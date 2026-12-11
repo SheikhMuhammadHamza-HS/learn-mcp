@@ -289,6 +289,47 @@ function createServer() {
     },
   );
 
+  // A prompt, not a tool: the user picks "summarize my notes" from a
+  // menu, rather than the model deciding on its own to summarize. There is
+  // no `tag` field on a note — `tag` is just a hint folded into the
+  // message text below, left for the model to match against titles and
+  // bodies using the tools and resources already registered above.
+  server.registerPrompt(
+    "summarize_notes",
+    {
+      title: "Summarize my notes",
+      description:
+        "Summarize all saved notes, or only the ones related to a tag you " +
+        "give. Lists what the notes cover and anything that needs follow-up.",
+      argsSchema: z.object({
+        tag: z
+          .string()
+          .optional()
+          .describe('A word or phrase to filter notes by, e.g. "Karachi Foods". Omit to summarize every note.'),
+      }),
+    },
+    ({ tag }) => ({
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text:
+              (tag
+                ? `Summarize the notes related to "${tag}".`
+                : "Summarize all my notes.") +
+              " Call list_notes to see what exists, then get_note or the " +
+              "matching note://{id} resource for any note whose title " +
+              "suggests it's relevant" +
+              (tag ? ` to "${tag}"` : "") +
+              ". Group the summary by topic, and call out anything that " +
+              "sounds like it needs a follow-up action.",
+          },
+        },
+      ],
+    }),
+  );
+
   return server;
 }
 

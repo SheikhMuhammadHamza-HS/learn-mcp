@@ -40,3 +40,7 @@ export async function listResources() {
 export async function readResource(uri: string) {
   return withClient((client) => client.readResource({ uri }));
 }
+
+export async function getPrompt(name: string, arguments_?: Record<string, string>) {
+  return withClient((client) => client.getPrompt({ name, arguments: arguments_ }));
+}
