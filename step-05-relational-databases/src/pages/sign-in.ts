@@ -18,7 +18,7 @@ export function signInPage(): Response {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in — Stockroom notes</title>
+<title>Sign in — Stockroom sales</title>
 <style>
   body { font-family: system-ui, sans-serif; max-width: 360px; margin: 4rem auto; padding: 0 1rem; }
   h1 { font-size: 1.25rem; }

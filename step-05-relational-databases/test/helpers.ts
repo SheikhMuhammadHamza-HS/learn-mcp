@@ -255,8 +255,8 @@ export async function getCachedAccountIds(): Promise<{ userId: string; orgId: st
 }
 
 /** A brand-new, independent signed-up account, for tests that need two
- * different users (e.g. checking one user's notes stay invisible to
- * another). Not cached — every call signs up someone new. */
+ * different companies (e.g. checking one company's sales data stays
+ * invisible to another). Not cached — every call signs up someone new. */
 export async function createSecondTestAccount(): Promise<TestAccount> {
   return createTestAccount();
 }

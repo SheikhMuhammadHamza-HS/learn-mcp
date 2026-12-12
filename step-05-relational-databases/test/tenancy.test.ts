@@ -2,36 +2,28 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { callTool, createSecondTestAccount, getCachedAccountIds } from "./helpers";
 
-describe("notes are scoped per company and user", () => {
-  it("one user can't read another user's note", async () => {
-    const created = await callTool("create_note", {
-      title: "Private to user one",
-      body: "User two should never see this.",
-    });
-    const { id } = created.structuredContent as { id: string };
+describe("business tools are scoped per company", () => {
+  it("a newly signed-up company sees none of another company's sales data", async () => {
+    // The cached test account is a brand-new company with no sales rows of
+    // its own — org_id scoping (not a permission check) means this must
+    // come back empty, never the demo company's (or anyone else's) data.
+    const result = await callTool("answer_business_question", { question: "monthly_revenue" });
 
-    const otherUser = await createSecondTestAccount();
-    const result = await callTool("get_note", { id }, otherUser.token);
-
-    // Scoped by KV key prefix, not by a permission check: to the second
-    // user's call this ID simply doesn't exist, same as any other unknown ID.
-    expect(result.isError).toBe(true);
-    expect((result.content as Array<{ text: string }>)[0].text).toContain("list_notes");
+    expect(result.isError).toBeFalsy();
+    const { rows } = result.structuredContent as { rows: unknown[] };
+    expect(rows).toEqual([]);
   });
 
-  it("one user's list_notes never shows another user's notes", async () => {
-    await callTool("create_note", {
-      title: "User one's note",
-      body: "Should stay invisible to user two's list_notes.",
-    });
-
+  it("two different companies' describe_schema row counts are independent", async () => {
     const otherUser = await createSecondTestAccount();
-    const listed = await callTool("list_notes", {}, otherUser.token);
-    const titles = (listed.structuredContent as { notes: Array<{ title: string }> }).notes.map(
-      (note) => note.title,
-    );
+    const resultA = await callTool("describe_schema", {});
+    const resultB = await callTool("describe_schema", {}, otherUser.token);
 
-    expect(titles).not.toContain("User one's note");
+    const tablesA = (resultA.structuredContent as { tables: Array<{ rowCount: number }> }).tables;
+    const tablesB = (resultB.structuredContent as { tables: Array<{ rowCount: number }> }).tables;
+
+    for (const table of tablesA) expect(table.rowCount).toBe(0);
+    for (const table of tablesB) expect(table.rowCount).toBe(0);
   });
 });
 

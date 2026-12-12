@@ -1,8 +1,6 @@
 import { createMcpHandler } from "agents/mcp/server";
 import {
   McpServer,
-  ResourceNotFoundError,
-  ResourceTemplate,
   type AuthInfo,
   type CallToolResult,
   type McpRequestContext,
@@ -13,6 +11,16 @@ import { z } from "zod";
 import { auth } from "./auth";
 import { signInPage } from "./pages/sign-in";
 import { consentPage } from "./pages/consent";
+import { withDb } from "./db";
+import {
+  BUSINESS_QUESTIONS,
+  COMPARE_QUESTIONS,
+  compareResults,
+  describeSchema,
+  runBusinessQuestion,
+  runFlatQuestion,
+  type QuestionResult,
+} from "./sql";
 
 // Everything a tool handler needs to know about who is calling, resolved
 // once per request before any tool runs. orgId comes from the verified
@@ -24,26 +32,6 @@ interface CallerContext {
   userId: string;
   orgId: string;
   role: string;
-}
-
-const NOTE_URI_PREFIX = "note://";
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-// Every note's KV key starts with the caller's company and user ID, never
-// just a bare note ID, so one user's list/get/delete can never reach
-// another user's — or another company's — notes, even inside the same KV
-// namespace. orgId and userId here always come from the verified caller,
-// never from a tool argument.
-function noteKeyPrefix(caller: CallerContext): string {
-  return `org:${caller.orgId}:user:${caller.userId}:note:`;
-}
-
-function noteKey(caller: CallerContext, id: string): string {
-  return `${noteKeyPrefix(caller)}${id}`;
-}
-
-function noteUri(id: string) {
-  return `${NOTE_URI_PREFIX}${id}`;
 }
 
 // Every tool handler below runs behind requireMcpAuth, which always
@@ -62,242 +50,96 @@ function noCallerError(): CallToolResult {
   };
 }
 
-const noteIdSchema = z
-  .string()
-  .regex(UUID_RE, 'Must be a note ID such as "a1b2c3d4-...", returned by create_note or list_notes.')
-  .describe('The note\'s ID. Get one from create_note\'s result or from list_notes.');
+// --- Schema and business-question tools -----------------------------
+//
+// Every one of these three tools takes, at most, a fixed enum value and a
+// row limit. There is no "sql" or "query" input anywhere below, and never
+// will be: see src/sql.ts, which holds the only queries these tools can
+// ever run.
 
-const noteSchema = z.object({
-  id: z.string().describe("The note's unique ID."),
-  title: z.string().describe("The note's title."),
-  body: z.string().describe("The note's full text."),
-  createdAt: z.string().describe("When the note was created, as an ISO 8601 timestamp."),
-  updatedAt: z.string().describe("When the note was last changed, as an ISO 8601 timestamp."),
+const columnInfoSchema = z.object({
+  name: z.string().describe("The column's name."),
+  dataType: z.string().describe('The column\'s Postgres type, e.g. "text", "integer", "numeric".'),
+  nullable: z.boolean().describe("Whether the column allows NULL."),
+  default: z.string().nullable().describe("The column's default expression, or null if it has none."),
 });
-type Note = z.infer<typeof noteSchema>;
 
-// Stored as KV metadata alongside each note, so list_notes can build its
-// summaries from metadata alone and never has to read every note's body.
-interface NoteMetadata {
-  title: string;
-  createdAt: string;
-  updatedAt: string;
-}
+const constraintInfoSchema = z.object({
+  name: z.string().describe("The constraint's name, as Postgres stores it."),
+  type: z.enum(["primary_key", "foreign_key", "unique", "check"]).describe("What kind of constraint this is."),
+  definition: z.string().describe('The constraint in SQL, e.g. "FOREIGN KEY (org_id, customer_id) REFERENCES customers(org_id, customer_id)".'),
+});
 
-const noteSummarySchema = noteSchema.omit({ body: true });
+const tableInfoSchema = z.object({
+  name: z.string().describe("The table's name."),
+  rowCount: z.number().int().describe("How many rows your own company has in this table."),
+  columns: z.array(columnInfoSchema).describe("Every column, in table order."),
+  constraints: z.array(constraintInfoSchema).describe("Every primary key, foreign key, unique and check constraint on this table."),
+});
 
-// Workers KV's list() returns at most 1,000 keys per call, so this loops
-// until list_complete to read every note's summary.
-const MAX_KV_LIST_PAGES = 20;
+const describeSchemaOutputSchema = z.object({
+  tables: z.array(tableInfoSchema).describe("customers, categories, products, orders and order_items, in that order."),
+});
 
-async function readAllNoteSummaries(caller: CallerContext): Promise<Array<{ id: string } & NoteMetadata>> {
-  const prefix = noteKeyPrefix(caller);
-  const summaries: Array<{ id: string } & NoteMetadata> = [];
-  let cursor: string | undefined;
-  for (let page = 0; page < MAX_KV_LIST_PAGES; page++) {
-    const result = await env.NOTES.list<NoteMetadata>({
-      prefix,
-      cursor,
-    });
-    for (const key of result.keys) {
-      summaries.push({
-        id: key.name.slice(prefix.length),
-        title: key.metadata?.title ?? "(untitled)",
-        createdAt: key.metadata?.createdAt ?? "",
-        updatedAt: key.metadata?.updatedAt ?? "",
-      });
-    }
-    if (result.list_complete) break;
-    cursor = result.cursor;
-  }
-  return summaries;
+const rowValueSchema = z.union([z.string(), z.number(), z.null()]);
+
+const questionResultSchema = z.object({
+  columns: z.array(z.string()).describe("Column names, in order, matching each row below."),
+  rows: z.array(z.record(z.string(), rowValueSchema)).describe("The query's result rows."),
+});
+
+const answerBusinessQuestionOutputSchema = z.object({
+  question: z.enum(BUSINESS_QUESTIONS),
+}).extend(questionResultSchema.shape);
+
+const compareDesignsOutputSchema = z.object({
+  question: z.enum(COMPARE_QUESTIONS),
+  flat: questionResultSchema.describe("The question's result against staging.flat_sales directly."),
+  normalized: questionResultSchema.describe("The same question's result against your company's normalized tables."),
+  differences: z.object({
+    onlyInFlat: z
+      .array(z.string())
+      .describe('Keys that only appear in the flat result -- usually a bundle\'s comma-joined label, e.g. "Notebook, Ballpoint Pen, Stapler", which is not a real product or category.'),
+    onlyInNormalized: z.array(z.string()).describe("Keys that only appear in the normalized result."),
+    valueMismatches: z
+      .array(
+        z.object({
+          key: z.string(),
+          flatRevenue: rowValueSchema,
+          normalizedRevenue: rowValueSchema,
+        }),
+      )
+      .describe("Keys present on both sides whose totals disagree -- a real product or category the flat table undercounts."),
+  }),
+});
+
+// A plain-text rendering so a host that only reads `content` (not
+// `structuredContent`) can still show every question's result.
+function formatQuestionResult(result: QuestionResult): string {
+  if (result.rows.length === 0) return "No rows.";
+  return result.rows.map((row) => result.columns.map((column) => `${column}: ${row[column]}`).join(", ")).join("\n");
 }
 
 /**
  * Builds a fresh MCP server for one request. createMcpHandler calls this
  * again for every call, so nothing registered here is shared between
- * requests — each gets its own McpServer instance. The notes themselves
- * live in the NOTES KV binding (read via the module-level `env` import),
- * not in any variable here, because Cloudflare can run many copies of this
- * Worker at once: a note created on one copy would be invisible to a
- * list_notes or get_note call answered by another copy, or lost the moment
- * that copy's isolate is recycled. KV is one store every copy reads from.
+ * requests — each gets its own McpServer instance. The sales data itself
+ * lives in Neon (reached via withDb, which opens its own pg.Client per
+ * call — see src/db.ts), not in any variable here, because Cloudflare can
+ * run many copies of this Worker at once.
  *
  * `caller` is undefined only for the discovery/legacy probe instances
  * createMcpHandler may build before a real authenticated request exists
  * (see McpRequestContext's own doc comment); every real call to /mcp goes
  * through the authenticated wrapper below, which always supplies one. Every
  * tool closes over it directly — never a module-level variable — so one
- * request's notes can never leak into another's.
+ * request's caller can never leak into another's.
  */
 function createServer(caller: CallerContext | undefined) {
   const server = new McpServer({
     name: "learn-mcp-step-05",
     version: "0.1.0",
   });
-
-  server.registerTool(
-    "list_notes",
-    {
-      title: "List notes",
-      description:
-        "List all saved notes as short summaries (title and dates only, no " +
-        "body text). Use this to find a note's ID before reading its full " +
-        "text with get_note or removing it with delete_note.",
-      inputSchema: z.object({}),
-      outputSchema: z.object({
-        notes: z.array(noteSummarySchema).describe("All notes, as summaries without body text."),
-      }),
-      annotations: {
-        title: "List notes",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async () => {
-      if (!caller) return noCallerError();
-      const notes = await readAllNoteSummaries(caller);
-      // Include each title and ID in the text, not just the count: a host
-      // that doesn't read structuredContent must still be able to answer
-      // "what notes do I have" from this text alone, without another call.
-      const summaryText =
-        notes.length === 0
-          ? "No notes yet. Use create_note to add one."
-          : `${notes.length} note(s):\n` +
-            notes.map((note) => `- ${note.title} (${note.id})`).join("\n");
-
-      return {
-        content: [{ type: "text", text: summaryText }],
-        structuredContent: { notes },
-      };
-    },
-  );
-
-  server.registerTool(
-    "get_note",
-    {
-      title: "Get a note",
-      description:
-        "Fetch one note's full title and body text by its ID. Use list_notes " +
-        "first if you only know the title and need to find the ID.",
-      inputSchema: z.object({ id: noteIdSchema }),
-      outputSchema: noteSchema,
-      annotations: {
-        title: "Get a note",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async ({ id }) => {
-      if (!caller) return noCallerError();
-      const raw = await env.NOTES.get(noteKey(caller, id));
-      if (!raw) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: `No note has ID "${id}". Use list_notes to find a valid ID.`,
-            },
-          ],
-        };
-      }
-      const note = JSON.parse(raw) as Note;
-      return {
-        content: [{ type: "text", text: `"${note.title}": ${note.body}` }],
-        structuredContent: note,
-      };
-    },
-  );
-
-  server.registerTool(
-    "create_note",
-    {
-      title: "Create a note",
-      description:
-        "Create a new note with a title and body text, and return it with " +
-        "the ID the server assigned. Use that ID with get_note or " +
-        "delete_note afterwards. Does not check for an existing note with " +
-        "the same title — call list_notes first if you want to avoid making " +
-        "a duplicate.",
-      inputSchema: z.object({
-        title: z.string().min(1).max(200).describe("A short title for the note, up to 200 characters."),
-        body: z.string().min(1).max(10_000).describe("The note's text, up to 10,000 characters."),
-      }),
-      outputSchema: noteSchema,
-      annotations: {
-        title: "Create a note",
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
-    async ({ title, body }) => {
-      if (!caller) return noCallerError();
-      const id = crypto.randomUUID();
-      const now = new Date().toISOString();
-      const note: Note = { id, title, body, createdAt: now, updatedAt: now };
-      const metadata: NoteMetadata = { title, createdAt: now, updatedAt: now };
-      await env.NOTES.put(noteKey(caller, id), JSON.stringify(note), { metadata });
-      // Told through the module-level handler, not this per-request server,
-      // because only the handler's listener set outlives this one request
-      // (see the note:// resource registration below for why).
-      handler.notify.resourcesChanged();
-      return {
-        content: [{ type: "text", text: `Created note ${id}: "${title}".` }],
-        structuredContent: note,
-      };
-    },
-  );
-
-  server.registerTool(
-    "delete_note",
-    {
-      title: "Delete a note",
-      description:
-        "Permanently delete one note by its ID. This cannot be undone. Use " +
-        "get_note or list_notes first to make sure it is the right note.",
-      inputSchema: z.object({ id: noteIdSchema }),
-      outputSchema: z.object({
-        id: z.string().describe("The ID of the note that was deleted."),
-        title: z.string().describe("The title of the note that was deleted."),
-      }),
-      annotations: {
-        title: "Delete a note",
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async ({ id }) => {
-      if (!caller) return noCallerError();
-      const raw = await env.NOTES.get(noteKey(caller, id));
-      if (!raw) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: `No note has ID "${id}". Use list_notes to find a valid ID.`,
-            },
-          ],
-        };
-      }
-      const note = JSON.parse(raw) as Note;
-      await env.NOTES.delete(noteKey(caller, id));
-      handler.notify.resourcesChanged();
-      return {
-        content: [{ type: "text", text: `Deleted note ${id}: "${note.title}".` }],
-        structuredContent: { id, title: note.title },
-      };
-    },
-  );
 
   server.registerTool(
     "list_company_members",
@@ -342,7 +184,7 @@ function createServer(caller: CallerContext | undefined) {
         };
       }
       // caller.orgId, never a tool argument, scopes this to the caller's
-      // own company — the same rule every notes tool above follows.
+      // own company — the same rule every tool in this server follows.
       const result = await env.AUTH_DB.prepare(
         `select u.id as userId, u.email as email, u.name as name, m.role as role
          from member m join user u on u.id = m.userId
@@ -364,96 +206,142 @@ function createServer(caller: CallerContext | undefined) {
     },
   );
 
-  // A resource template, not a tool: the host (not the model) decides
-  // whether to attach a note to the conversation. The `list` callback
-  // answers resources/list — one entry per existing note; the template
-  // pattern itself ("note://{id}") is what resources/templates/list
-  // returns, so a host can still construct a note:// URI for an ID it
-  // already has (from create_note or list_notes) without calling list().
-  const noteTemplate = new ResourceTemplate("note://{id}", {
-    list: async () => {
-      if (!caller) return { resources: [] };
-      const notes = await readAllNoteSummaries(caller);
-      return {
-        resources: notes.map((note) => ({
-          uri: noteUri(note.id),
-          name: note.title,
-          title: note.title,
-          mimeType: "text/plain",
-        })),
-      };
-    },
-  });
-
-  server.registerResource(
-    "note",
-    noteTemplate,
+  server.registerTool(
+    "describe_schema",
     {
-      title: "Note",
+      title: "Describe the sales schema",
       description:
-        "A note's full body text, addressable by ID. Attach one to bring a " +
-        "note into context without calling get_note.",
-      mimeType: "text/plain",
+        "Describe the sales database's design: every table's columns, " +
+        "primary keys, foreign keys, unique and check constraints, plus " +
+        "how many rows your own company has in each table. Call this " +
+        "before explaining the schema, how two tables relate, or why a " +
+        "column (such as unit_price) exists, rather than guessing from " +
+        "table or column names alone.",
+      inputSchema: z.object({}),
+      outputSchema: describeSchemaOutputSchema,
+      annotations: {
+        title: "Describe the sales schema",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
-    async (uri, { id }) => {
-      if (!caller) throw new ResourceNotFoundError(uri.href);
-      const idStr = Array.isArray(id) ? id[0] : id;
-      // Same UUID check create_note/get_note/delete_note use on their `id`
-      // input, reused here so a malformed or unknown ID fails the same way
-      // on every path into a note, not just the tool ones.
-      if (!idStr || !noteIdSchema.safeParse(idStr).success) {
-        throw new ResourceNotFoundError(uri.href);
-      }
-      const raw = await env.NOTES.get(noteKey(caller, idStr));
-      if (!raw) {
-        throw new ResourceNotFoundError(uri.href);
-      }
-      const note = JSON.parse(raw) as Note;
+    async () => {
+      if (!caller) return noCallerError();
+      const tables = await withDb((client) => describeSchema(client, caller.orgId));
+      const summaryText = tables
+        .map((table) => `${table.name} (${table.rowCount} row(s) for your company): ${table.columns.map((c) => c.name).join(", ")}`)
+        .join("\n");
       return {
-        contents: [{ uri: uri.href, mimeType: "text/plain", text: note.body }],
+        content: [{ type: "text", text: summaryText }],
+        structuredContent: { tables },
       };
     },
   );
 
-  // A prompt, not a tool: the user picks "summarize my notes" from a
-  // menu, rather than the model deciding on its own to summarize. There is
-  // no `tag` field on a note — `tag` is just a hint folded into the
-  // message text below, left for the model to match against titles and
-  // bodies using the tools and resources already registered above.
-  server.registerPrompt(
-    "summarize_notes",
+  server.registerTool(
+    "answer_business_question",
     {
-      title: "Summarize my notes",
+      title: "Answer a business question",
       description:
-        "Summarize all saved notes, or only the ones related to a tag you " +
-        "give. Lists what the notes cover and anything that needs follow-up.",
-      argsSchema: z.object({
-        tag: z
-          .string()
-          .optional()
-          .describe('A word or phrase to filter notes by, e.g. "Karachi Foods". Omit to summarize every note.'),
+        "Answer one fixed, named business question about your own " +
+        "company's sales: monthly_revenue, top_products, top_customers, " +
+        "revenue_by_category, average_order_value, order_count_by_month, " +
+        "customers_by_city, recent_orders, repeat_customers or " +
+        "slow_moving_products. Each runs one already-written, parameterized " +
+        "SQL query against the normalized tables, scoped to your company " +
+        "— there is no way to run any other query. Call this for a " +
+        "reporting question your company could actually ask (revenue, best " +
+        "sellers, best customers, order trends, geography), instead of " +
+        "trying to compute it yourself from describe_schema's structure or " +
+        "from other tool results.",
+      inputSchema: z.object({
+        question: z.enum(BUSINESS_QUESTIONS).describe("Which fixed question to run."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(25)
+          .default(10)
+          .describe(
+            "Maximum rows for a ranked question (top_products, top_customers, " +
+              "recent_orders, repeat_customers, slow_moving_products). Ignored " +
+              "by the others, which already return a naturally small result.",
+          ),
       }),
+      outputSchema: answerBusinessQuestionOutputSchema,
+      annotations: {
+        title: "Answer a business question",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
-    ({ tag }) => ({
-      messages: [
-        {
-          role: "user",
-          content: {
-            type: "text",
-            text:
-              (tag
-                ? `Summarize the notes related to "${tag}".`
-                : "Summarize all my notes.") +
-              " Call list_notes to see what exists, then get_note or the " +
-              "matching note://{id} resource for any note whose title " +
-              "suggests it's relevant" +
-              (tag ? ` to "${tag}"` : "") +
-              ". Group the summary by topic, and call out anything that " +
-              "sounds like it needs a follow-up action.",
-          },
-        },
-      ],
-    }),
+    async ({ question, limit }) => {
+      if (!caller) return noCallerError();
+      const result = await withDb((client) => runBusinessQuestion(client, question, caller.orgId, limit));
+      return {
+        content: [{ type: "text", text: formatQuestionResult(result) }],
+        structuredContent: { question, columns: result.columns, rows: result.rows },
+      };
+    },
+  );
+
+  server.registerTool(
+    "compare_designs",
+    {
+      title: "Compare the flat spreadsheet and the normalized schema",
+      description:
+        "Run one of three questions (monthly_revenue, top_products or " +
+        "revenue_by_category) twice: once against staging.flat_sales, the " +
+        "original flat spreadsheet migration 0001 loaded (shared sample " +
+        "data, not scoped to any one company), and once against your own " +
+        "company's normalized tables. Returns both result sets plus the " +
+        "differences: labels that exist only as a bundle's comma-joined " +
+        "text in the flat table (not a real product or category), and " +
+        "totals that disagree because the flat table can't credit a " +
+        "product correctly when it was sold as part of a bundle. Call " +
+        "this when asked why the old spreadsheet gave a wrong, " +
+        "inconsistent or hard-to-trust answer, or to show a normalization " +
+        "anomaly concretely instead of only describing one.",
+      inputSchema: z.object({
+        question: z.enum(COMPARE_QUESTIONS).describe("Which of the three comparable questions to run."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(25)
+          .default(10)
+          .describe("Maximum rows for top_products on both sides. Ignored by the other two questions."),
+      }),
+      outputSchema: compareDesignsOutputSchema,
+      annotations: {
+        title: "Compare the flat spreadsheet and the normalized schema",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ question, limit }) => {
+      if (!caller) return noCallerError();
+      const [flat, normalized] = await withDb(async (client) => [
+        await runFlatQuestion(client, question, limit),
+        await runBusinessQuestion(client, question, caller.orgId, limit),
+      ]);
+      const differences = compareResults(question, flat, normalized);
+      const summaryText =
+        differences.onlyInFlat.length === 0 && differences.valueMismatches.length === 0
+          ? "No differences: the flat table and the normalized tables agree for this question."
+          : `${differences.onlyInFlat.length} label(s) only in the flat table, ` +
+            `${differences.valueMismatches.length} total(s) that disagree.`;
+      return {
+        content: [{ type: "text", text: summaryText }],
+        structuredContent: { question, flat, normalized, differences },
+      };
+    },
   );
 
   return server;

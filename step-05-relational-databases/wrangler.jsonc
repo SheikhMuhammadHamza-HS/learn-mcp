@@ -3,12 +3,6 @@
   "name": "learn-mcp-step-05",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-12",
-  "kv_namespaces": [
-    {
-      "binding": "NOTES",
-      "id": "8539e89da0454d9884faafc7336609f0",
-    },
-  ],
   "d1_databases": [
     {
       "binding": "AUTH_DB",

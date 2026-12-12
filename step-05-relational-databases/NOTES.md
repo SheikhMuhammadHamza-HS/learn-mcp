@@ -91,7 +91,9 @@ erDiagram
     ORDERS ||--o{ ORDER_ITEMS : contains
 ```
 
-<!-- Practice: fill in your answers before opening the answer key, e.g. "Practice: 1 B, 2 D, 3 A, ..." -->
+## Practice questions
+
+Practice: 1 C, 2 A, 3 D, 4 B, 5 A, 6 C, 7 B, 8 D, 9 A, 10 C, 11 D, 12 C, 13 B, 14 B, 15 A
 
 <!-- Reflection (after the step is finished) -- in your own words:
      - What I learned

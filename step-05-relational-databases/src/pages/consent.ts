@@ -12,7 +12,7 @@ export function consentPage(): Response {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Allow access — Stockroom notes</title>
+<title>Allow access — Stockroom sales</title>
 <style>
   body { font-family: system-ui, sans-serif; max-width: 360px; margin: 4rem auto; padding: 0 1rem; }
   h1 { font-size: 1.25rem; }
@@ -25,7 +25,7 @@ export function consentPage(): Response {
 </head>
 <body>
 <h1>Allow access?</h1>
-<p id="client-line">An app wants to connect to your notes.</p>
+<p id="client-line">An app wants to connect to your sales data.</p>
 <p>It is asking for:</p>
 <ul id="scope-list"></ul>
 <div class="buttons">
@@ -46,7 +46,7 @@ export function consentPage(): Response {
     }
   }
   document.getElementById("client-line").textContent =
-    clientId + " wants to connect to your notes." + redirectHost;
+    clientId + " wants to connect to your sales data." + redirectHost;
 
   const scopeList = document.getElementById("scope-list");
   const scopes = (params.get("scope") || "").split(" ").filter(Boolean);
@@ -99,9 +99,9 @@ export function consentPage(): Response {
     headers: {
       "content-type": "text/html; charset=utf-8",
       // The consent page grants an OAuth client access to the signed-in
-      // user's notes — never let it be framed, or a malicious site could
-      // trick a user into clicking "Allow" for a client they never meant
-      // to approve (clickjacking).
+      // user's company's sales data — never let it be framed, or a
+      // malicious site could trick a user into clicking "Allow" for a
+      // client they never meant to approve (clickjacking).
       "X-Frame-Options": "DENY",
       "Content-Security-Policy": "frame-ancestors 'none'",
     },
