@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-05",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-12",
+  "kv_namespaces": [
+    {
+      "binding": "NOTES",
+      "id": "8539e89da0454d9884faafc7336609f0",
+    },
+  ],
+  "d1_databases": [
+    {
+      "binding": "AUTH_DB",
+      "database_name": "learn-mcp-step-05-auth",
+      "database_id": "95f28a1f-c66e-4176-bbfb-48d3ca0aeba5",
+    },
+  ],
+  // The production values: Workers reads this `vars` block for a deployed
+  // Worker. `.dev.vars` (git-ignored, localhost values) overrides them for
+  // `wrangler dev` only, so the same config file serves both without a
+  // manual switch.
+  "vars": {
+    "BETTER_AUTH_URL": "https://learn-mcp-step-05.hamza-mcp.workers.dev",
+    "MCP_RESOURCE": "https://learn-mcp-step-05.hamza-mcp.workers.dev/mcp",
+  },
+  // Works around esbuild bundling "ZodLazy is not a constructor" when
+  // Better Auth's packages pull in zod's own internal modules through a
+  // different resolved path than our own "zod" import. Forcing every
+  // resolution through one path dedupes the bundle to a single zod
+  // instance. See the step README's troubleshooting note.
+  "alias": {
+    "zod/v4": "zod",
+  },
+}
