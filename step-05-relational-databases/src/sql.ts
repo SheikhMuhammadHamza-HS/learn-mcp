@@ -362,3 +362,50 @@ export function compareResults(question: CompareQuestion, flat: QuestionResult, 
   }
   return { onlyInFlat, onlyInNormalized, valueMismatches };
 }
+
+// --- Rendering results and diffs as short, readable text ------------
+//
+// A tool's `content` is what a client that only reads text (not
+// `structuredContent`) ever sees. Both functions below exist so that
+// text is never just a row or difference count: it carries the actual
+// facts, kept short by capping how many items are spelled out.
+
+/** A plain-text rendering of a query's rows, for a text-only client. */
+export function formatQuestionResult(result: QuestionResult): string {
+  if (result.rows.length === 0) return "No rows.";
+  return result.rows.map((row) => result.columns.map((column) => `${column}: ${row[column]}`).join(", ")).join("\n");
+}
+
+// Capped at roughly 10 lines total (one label line, up to 6 mismatch
+// lines, plus an "...and N more" line for each section if either was
+// trimmed), so a result with many differences stays short instead of
+// dumping everything.
+const MAX_LABELS_SHOWN = 8;
+const MAX_MISMATCHES_SHOWN = 6;
+
+/** A plain-text rendering of compareResults' diff, for a text-only client. */
+export function formatDesignComparison(differences: DesignComparison): string {
+  if (differences.onlyInFlat.length === 0 && differences.valueMismatches.length === 0) {
+    return "No differences: the flat table and the normalized tables agree for this question.";
+  }
+  const lines: string[] = [];
+  if (differences.onlyInFlat.length > 0) {
+    const shown = differences.onlyInFlat.slice(0, MAX_LABELS_SHOWN);
+    lines.push(
+      `Only in the flat table (${differences.onlyInFlat.length}): ` +
+        shown.map((label) => `"${label}"`).join(", "),
+    );
+    const remaining = differences.onlyInFlat.length - shown.length;
+    if (remaining > 0) lines.push(`...and ${remaining} more label(s).`);
+  }
+  if (differences.valueMismatches.length > 0) {
+    const shown = differences.valueMismatches.slice(0, MAX_MISMATCHES_SHOWN);
+    lines.push(`Totals that disagree (${differences.valueMismatches.length}):`);
+    for (const mismatch of shown) {
+      lines.push(`- ${mismatch.key}: flat ${mismatch.flatRevenue}, normalized ${mismatch.normalizedRevenue}`);
+    }
+    const remaining = differences.valueMismatches.length - shown.length;
+    if (remaining > 0) lines.push(`...and ${remaining} more total(s).`);
+  }
+  return lines.join("\n");
+}

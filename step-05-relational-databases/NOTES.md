@@ -1,4 +1,4 @@
-<!-- Live /mcp URL: fill this in once the step is deployed (prompt 7). -->
+Live /mcp URL: https://learn-mcp-step-05.hamza-mcp.workers.dev/mcp
 
 # Step 05 notes
 
@@ -95,8 +95,8 @@ erDiagram
 
 Practice: 1 C, 2 A, 3 D, 4 B, 5 A, 6 C, 7 B, 8 D, 9 A, 10 C, 11 D, 12 C, 13 B, 14 B, 15 A
 
-<!-- Reflection (after the step is finished) -- in your own words:
-     - What I learned
-     - What was hard and how I got past it
-     - What I will learn next on my own
--->
+## Reflection (after the step is finished)  in your own words:
+    - In the spreadsheet, a customer's city is repeated in every row, but after normalization, it appears only once in the Customers table. You personally saw which column violated which rule in 1NF, 2NF, and 3NF.
+    - db:migrate returned "No pending migrations." The reason was that the string belonged to dev, not step-05. You caught this by checking the compute activity in Neon.
+    - WStep 06 should be in the Neon database and multi-tenancy block, but I don't have its exact title in front of me. Check the first heading of step-06-*/README.md. If it differs, swap in its topic, for example "pgvector search with citations".
+

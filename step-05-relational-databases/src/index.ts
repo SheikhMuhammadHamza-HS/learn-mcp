@@ -17,9 +17,10 @@ import {
   COMPARE_QUESTIONS,
   compareResults,
   describeSchema,
+  formatDesignComparison,
+  formatQuestionResult,
   runBusinessQuestion,
   runFlatQuestion,
-  type QuestionResult,
 } from "./sql";
 
 // Everything a tool handler needs to know about who is calling, resolved
@@ -112,13 +113,6 @@ const compareDesignsOutputSchema = z.object({
       .describe("Keys present on both sides whose totals disagree -- a real product or category the flat table undercounts."),
   }),
 });
-
-// A plain-text rendering so a host that only reads `content` (not
-// `structuredContent`) can still show every question's result.
-function formatQuestionResult(result: QuestionResult): string {
-  if (result.rows.length === 0) return "No rows.";
-  return result.rows.map((row) => result.columns.map((column) => `${column}: ${row[column]}`).join(", ")).join("\n");
-}
 
 /**
  * Builds a fresh MCP server for one request. createMcpHandler calls this
@@ -230,8 +224,19 @@ function createServer(caller: CallerContext | undefined) {
     async () => {
       if (!caller) return noCallerError();
       const tables = await withDb((client) => describeSchema(client, caller.orgId));
+      // One line per table: columns, then every key constraint's own SQL
+      // definition -- not just a count -- so a text-only client can see
+      // the actual primary and foreign keys, not only that they exist.
       const summaryText = tables
-        .map((table) => `${table.name} (${table.rowCount} row(s) for your company): ${table.columns.map((c) => c.name).join(", ")}`)
+        .map((table) => {
+          const columns = table.columns.map((c) => c.name).join(", ");
+          const keyConstraints = table.constraints
+            .filter((c) => c.type === "primary_key" || c.type === "foreign_key")
+            .map((c) => c.definition)
+            .join("; ");
+          const keysPart = keyConstraints.length > 0 ? ` | ${keyConstraints}` : "";
+          return `${table.name} (${table.rowCount} row(s) for your company): ${columns}${keysPart}`;
+        })
         .join("\n");
       return {
         content: [{ type: "text", text: summaryText }],
@@ -332,11 +337,7 @@ function createServer(caller: CallerContext | undefined) {
         await runBusinessQuestion(client, question, caller.orgId, limit),
       ]);
       const differences = compareResults(question, flat, normalized);
-      const summaryText =
-        differences.onlyInFlat.length === 0 && differences.valueMismatches.length === 0
-          ? "No differences: the flat table and the normalized tables agree for this question."
-          : `${differences.onlyInFlat.length} label(s) only in the flat table, ` +
-            `${differences.valueMismatches.length} total(s) that disagree.`;
+      const summaryText = formatDesignComparison(differences);
       return {
         content: [{ type: "text", text: summaryText }],
         structuredContent: { question, flat, normalized, differences },

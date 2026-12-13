@@ -2,7 +2,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "pg";
 import { runMigrations } from "../../scripts/migrate";
 import { seedCompany } from "../../scripts/seed-company";
-import { BUSINESS_QUESTIONS, compareResults, describeSchema, runBusinessQuestion, runFlatQuestion } from "../../src/sql";
+import {
+  BUSINESS_QUESTIONS,
+  compareResults,
+  describeSchema,
+  formatDesignComparison,
+  runBusinessQuestion,
+  runFlatQuestion,
+} from "../../src/sql";
 import { createEphemeralBranch, deleteEphemeralBranch, type EphemeralBranch } from "./neon-branch";
 
 const DEMO_ORG_ID = "11111111-1111-1111-1111-111111111111";
@@ -97,6 +104,20 @@ describe("compare_designs (compareResults)", () => {
     // undercounted there relative to the normalized tables.
     expect(diff.valueMismatches.length).toBeGreaterThan(0);
     expect(diff.valueMismatches.some((m) => m.key === "Notebook")).toBe(true);
+  });
+
+  it("formatDesignComparison's text names a bundle label and a mismatched product for top_products", async () => {
+    const flat = await runFlatQuestion(client, "top_products", 20);
+    const normalized = await runBusinessQuestion(client, "top_products", DEMO_ORG_ID, 20);
+    const diff = compareResults("top_products", flat, normalized);
+    const text = formatDesignComparison(diff);
+
+    // A client that only reads text, not structuredContent, must still be
+    // able to name at least one bundle label the flat table invented...
+    expect(text).toContain("Notebook, Ballpoint Pen, Stapler");
+    // ...and at least one real product whose total the two sides disagree
+    // on, with both totals spelled out, not just a count of either kind.
+    expect(text).toMatch(/Notebook: flat [\d.]+, normalized [\d.]+/);
   });
 
   it("flags every bundle row's comma-joined category as only in the flat table (revenue_by_category)", async () => {
