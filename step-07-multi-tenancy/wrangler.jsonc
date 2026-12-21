@@ -1,0 +1,40 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-07",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-21",
+  "d1_databases": [
+    {
+      "binding": "AUTH_DB",
+      "database_name": "learn-mcp-step-07-auth",
+      "database_id": "83326d4b-246e-4d1d-b9aa-da2c432232a1",
+    },
+  ],
+  // Fronts Neon with pooling and lets the Worker connect as the
+  // least-privilege "connector" role (migration 0005) instead of the
+  // owner. Query caching is off: it's keyed on query text, not on the
+  // set_config'd tenant, so a cache hit could otherwise hand one
+  // company's cached rows to another.
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "c0b6c14dc95d43dab0bb0294aa693f81",
+    },
+  ],
+  // The production values: Workers reads this `vars` block for a deployed
+  // Worker. `.dev.vars` (git-ignored, localhost values) overrides them for
+  // `wrangler dev` only, so the same config file serves both without a
+  // manual switch.
+  "vars": {
+    "BETTER_AUTH_URL": "https://learn-mcp-step-07.hamza-mcp.workers.dev",
+    "MCP_RESOURCE": "https://learn-mcp-step-07.hamza-mcp.workers.dev/mcp",
+  },
+  // Works around esbuild bundling "ZodLazy is not a constructor" when
+  // Better Auth's packages pull in zod's own internal modules through a
+  // different resolved path than our own "zod" import. Forcing every
+  // resolution through one path dedupes the bundle to a single zod
+  // instance. See the step README's troubleshooting note.
+  "alias": {
+    "zod/v4": "zod",
+  },
+}

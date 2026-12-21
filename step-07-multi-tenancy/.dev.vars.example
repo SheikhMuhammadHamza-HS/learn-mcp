@@ -1,0 +1,6 @@
+BETTER_AUTH_SECRET=replace-with-a-freshly-generated-secret
+BETTER_AUTH_URL=http://localhost:8787
+MCP_RESOURCE=http://localhost:8787/mcp
+# The Worker reaches Neon only through Hyperdrive from step 7 on and holds
+# no connection string of its own. The owner connection string used by the
+# migration scripts goes in .env.migrate instead (see .env.migrate.example).
