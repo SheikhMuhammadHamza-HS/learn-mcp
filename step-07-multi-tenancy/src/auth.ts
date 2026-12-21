@@ -5,6 +5,37 @@ import { cimd } from "@better-auth/cimd";
 import { env } from "cloudflare:workers";
 import { safeFetchClientMetadataResource } from "./lib/cimd-fetch";
 
+// Which company a connection speaks for. The user picks it at sign-in
+// (src/pages/select-company.ts) when they belong to more than one; it is
+// then stamped into the token and never changes for that token's life.
+async function isMemberOf(userId: string, organizationId: string): Promise<boolean> {
+  const row = await env.AUTH_DB.prepare("select id from member where userId = ? and organizationId = ?")
+    .bind(userId, organizationId)
+    .first();
+  return row !== null;
+}
+
+async function countCompanies(userId: string): Promise<number> {
+  const row = await env.AUTH_DB.prepare("select count(*) as count from member where userId = ?")
+    .bind(userId)
+    .first<{ count: number }>();
+  return row?.count ?? 0;
+}
+
+// The chosen company if the user really belongs to it, else their oldest
+// company (the personal one every user gets at sign-up).
+async function chooseCompany(userId: string, preferred: unknown): Promise<string | undefined> {
+  if (typeof preferred === "string" && preferred.length > 0 && (await isMemberOf(userId, preferred))) {
+    return preferred;
+  }
+  const oldest = await env.AUTH_DB.prepare(
+    "select organizationId from member where userId = ? order by createdAt asc limit 1",
+  )
+    .bind(userId)
+    .first<{ organizationId: string }>();
+  return oldest?.organizationId;
+}
+
 export const auth = betterAuth({
   // D1's binding passed straight through: Better Auth detects it and wraps
   // it with its own bundled Kysely adapter, so no Kysely/Drizzle wiring of
@@ -47,26 +78,35 @@ export const auth = betterAuth({
       resource: env.MCP_RESOURCE,
       allowDynamicClientRegistration: true,
 
+      // After sign-in and before consent, a user who belongs to more than one
+      // company is sent to /select-company to choose which one this
+      // connection will speak for. Everyone else goes straight on.
+      postLogin: {
+        page: "/select-company",
+        shouldRedirect: async ({ user, session, isContinuation }) => {
+          if ((await countCompanies(user.id)) <= 1) return false;
+          if (!isContinuation) return true;
+          // The client chooses to send the continue request, so it proves
+          // nothing: only a company the user belongs to counts as chosen.
+          const active = session.activeOrganizationId;
+          return !(typeof active === "string" && (await isMemberOf(user.id, active)));
+        },
+        // The chosen company travels with the consent as its reference ID,
+        // and comes back as referenceId in customAccessTokenClaims below.
+        consentReferenceId: async ({ user, session }) => chooseCompany(user.id, session.activeOrganizationId),
+      },
+
       // Stamps the company the user authorized as into the access token
-      // itself, at the moment they connect — this is "the company they
-      // chose when they connected" the step asks for, and it must come
-      // from here, not be re-derived per request, so a later membership
-      // change can't retroactively change which company an already-issued
-      // token acts for. Every user has exactly one company today (their
-      // personal one from the signup hook above), so there's no selection
-      // UI yet; once a user can belong to more than one, this is where
-      // that choice would be read from instead. The *role* is deliberately
-      // left out of the token — src/index.ts looks that up fresh from the
-      // membership table on every request, per AGENTS.md's multi-tenancy
-      // rule that authority can change between token issuance and use.
-      customAccessTokenClaims: async ({ user }) => {
+      // itself, at the moment they connect, and a token speaks for that one
+      // company for its whole life. The company is re-checked against
+      // membership here, and src/tenant.ts re-checks it on every request.
+      // The *role* is deliberately left out of the token: src/index.ts looks
+      // it up fresh from the membership table on every request, per
+      // AGENTS.md's multi-tenancy rule.
+      customAccessTokenClaims: async ({ user, referenceId }) => {
         if (!user) return {};
-        const membership = await env.AUTH_DB.prepare(
-          "select organizationId from member where userId = ? order by createdAt asc limit 1",
-        )
-          .bind(user.id)
-          .first<{ organizationId: string }>();
-        return membership ? { orgId: membership.organizationId } : {};
+        const orgId = await chooseCompany(user.id, referenceId);
+        return orgId ? { orgId } : {};
       },
     }),
 

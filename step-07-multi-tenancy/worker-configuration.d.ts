@@ -4,10 +4,13 @@
 interface __BaseEnv_Env {
 	AUTH_DB: D1Database;
 	HYPERDRIVE: Hyperdrive;
+	HYPERDRIVE_ENTERPRISE: Hyperdrive;
+	SETTINGS: KVNamespace;
 	BETTER_AUTH_SECRET: string;
 	BETTER_AUTH_URL: string;
 	MCP_RESOURCE: string;
 	CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: string;
+	CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

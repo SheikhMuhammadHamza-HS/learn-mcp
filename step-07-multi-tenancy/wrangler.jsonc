@@ -46,4 +46,13 @@
   "alias": {
     "zod/v4": "zod",
   },
+  // Per-company settings cache (src/settings.ts). Every key starts with
+  // org:<orgId>: and is built with tenantKey(). Local dev and tests use a
+  // simulated namespace, not this one.
+  "kv_namespaces": [
+    {
+      "binding": "SETTINGS",
+      "id": "87f145f2e7c34ab284df7ee2781f9a7b",
+    },
+  ],
 }

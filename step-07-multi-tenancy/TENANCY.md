@@ -47,6 +47,16 @@ Neon implements "database per tenant" as one Neon project per tenant. This step 
 - A dedicated database is a separate Neon project, so its roles and compute are its own and the same numbered migrations apply unchanged. `npm run db:migrate:all` migrates the shared database and then every dedicated one listed in `tenants`, using `DATABASE_URL_<NAME>` from `.env.migrate`.
 - Adding a dedicated company: create its Neon project, migrate it, add a Hyperdrive config (caching off) and a binding in `wrangler.jsonc`, insert its `tenants` row, then deploy. Bindings are fixed at deploy time, so a new dedicated company needs a deploy.
 
+## Companies, members and settings (prompt 5)
+
+**Choosing the company.** A user who belongs to one company goes straight to consent. A user who belongs to several is sent to `/select-company` after sign-in and picks one. It is stamped into the token as the consent's reference, and the token speaks for that company for its whole life. `list_my_companies` says which one this connection is in and tells the user to disconnect and connect again to work in another. No tool changes it.
+
+**Settings.** `company_settings` (migration 0008) holds currency, fiscal year start month and the large-sale threshold, one row per company, in the company's own database with forced row-level security. `get_company_settings` is open to members, `update_company_settings` is admin-only. Reads are cached in Workers KV under `org:<orgId>:settings` for five minutes, and the entry is deleted after an update commits. KV is eventually consistent, so another location can serve the old value for up to about a minute after an update.
+
+**Members.** Better Auth's organization endpoints expect a browser session, so `invite_member` and `remove_member` write through Better Auth's database adapter and check the caller's admin role themselves. People are named by email, never by user ID. Removing a member takes effect on their next call because membership is re-read on every request. The last admin and yourself cannot be removed.
+
+**The invitation limit.** The server sends no email. `invite_member` returns a link, `/accept-invitation?id=<invitationId>`, which the admin passes to the person. The invitation is accepted only by a signed-in user whose email matches the invitation and is verified (`emailVerified`). Anyone can sign up with any address, so accepting on an unverified match would let a stranger take another person's invitation. The consequence: with email and password sign-up, which sends no verification email, no one can accept an invitation until their address is verified some other way. A single sign-on provider that verifies email (prompt 6) is the intended way. The invitation ID is a bearer secret, so an admin should send it only to the person invited. An invitation lasts seven days.
+
 ## Where this server touches company data, and the plan
 
 | # | Place | Today | Plan |
@@ -60,7 +70,7 @@ Neon implements "database per tenant" as one Neon project per tenant. This step 
 | 7 | New tools `list_my_companies`, `get_company_settings`, `update_company_settings`, `invite_member`, `remove_member` | Do not exist. | Context only from the module, admin checks through the helper, no `org_id` or `user_id` input. Invite and remove write through Better Auth's database adapter inside the tenant context. |
 | 8 | Resources | None registered. | A resource resolves the company from the context, never from its URI. The cross-tenant suite still probes guessed URIs. |
 | 9 | Prompts | None registered. | No prompt takes a company argument. |
-| 10 | Workers KV | No binding yet. | Add one. Every key is built with `tenantKey(ctx, ...parts)`, giving `org:<orgId>:...`. First use: `org:<orgId>:settings`, cleared on update. Never a key built from tool input. |
+| 10 | Workers KV | No binding yet. | Add one (done: `SETTINGS`). Every key is built with `tenantKey(ctx, ...parts)`, giving `org:<orgId>:...`. First use: `org:<orgId>:settings`, cleared on update. Never a key built from tool input. |
 | 11 | Durable Objects, queues, Workflows, tasks, events | Not present yet. | Define `tenantObjectName(ctx)` and `TenantEnvelope { orgId, userId, requestId }` now for steps 11 to 15. A handler re-checks membership before touching data. |
 | 12 | Logs (`console.error` in `src/db.ts` and `create_order`) | Free text with no company field. | One log helper adds `org:<orgId>` and `requestId`. Never log SQL, connection strings or row values. |
 | 13 | Auth database (D1) | Auth data only, keyed by organization ID. | Stays the one source of membership and roles for both tiers. A dedicated company gets no D1 of its own. |

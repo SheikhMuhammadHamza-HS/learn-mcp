@@ -59,7 +59,7 @@ function ensureBetterAuthSchema(): Promise<void> {
   return schemaReady;
 }
 
-async function fetchFromWorker(request: Request): Promise<Response> {
+export async function fetchFromWorker(request: Request): Promise<Response> {
   const ctx = createExecutionContext();
   const response = await worker.fetch(request, env, ctx);
   await waitOnExecutionContext(ctx);
@@ -96,6 +96,9 @@ export interface TestAccount {
   token: string;
   userId: string;
   orgId: string;
+  email: string;
+  /** The signed-in browser session, to connect again as another company. */
+  sessionCookie: string;
 }
 
 /**
@@ -106,7 +109,7 @@ export interface TestAccount {
  * signs up a brand-new user with their own personal company, so this is how
  * tests get a second, independent account to check tenant isolation against.
  */
-async function createTestAccount(): Promise<TestAccount> {
+async function signUpTestUser(): Promise<{ email: string; sessionCookie: string }> {
   await ensureBetterAuthSchema();
   const email = `test-${crypto.randomUUID()}@example.com`;
   const password = "correct horse battery staple";
@@ -131,6 +134,21 @@ async function createTestAccount(): Promise<TestAccount> {
   }
   const sessionCookie = signUpResponse.headers.get("set-cookie")?.split(";")[0];
   if (!sessionCookie) throw new Error("Test sign-up did not return a session cookie.");
+
+  return { email, sessionCookie };
+}
+
+/**
+ * Connects an already signed-up user the way Claude would: registers a
+ * client, authorizes, consents and exchanges the code for an access token.
+ * A user who belongs to more than one company is sent to /select-company
+ * first; pickOrgId is the company they choose there.
+ */
+async function connectTestUser(
+  sessionCookie: string,
+  pickOrgId?: string,
+): Promise<{ token: string; userId: string; orgId: string }> {
+  const authBase = env.BETTER_AUTH_URL;
 
   // 2. Register a public OAuth client via RFC 7591 dynamic client
   // registration — the fallback the mcp() config also allows
@@ -181,15 +199,7 @@ async function createTestAccount(): Promise<TestAccount> {
   authorizeUrl.searchParams.set("scope", "openid profile email");
   authorizeUrl.searchParams.set("resource", env.MCP_RESOURCE);
   authorizeUrl.searchParams.set("state", "test-state");
-  const authorizeResponse = await fetchFromWorker(
-    new Request(authorizeUrl, { headers: { cookie: sessionCookie } }),
-  );
-  const consentLocation = authorizeResponse.headers.get("location");
-  if (authorizeResponse.status !== 302 || !consentLocation) {
-    throw new Error(
-      `Expected a redirect to /consent, got ${authorizeResponse.status}: ${await authorizeResponse.text()}`,
-    );
-  }
+  const consentLocation = await followToConsent(authBase, authorizeUrl.toString(), sessionCookie, pickOrgId);
 
   // 5. Approve consent exactly as src/pages/consent.ts does, with the same
   // signed query string the authorize redirect carried.
@@ -234,6 +244,67 @@ async function createTestAccount(): Promise<TestAccount> {
     throw new Error("Test access token is missing the sub or orgId claim.");
   }
   return { token: accessToken, userId, orgId };
+}
+
+/**
+ * Follows the authorize redirects until the consent page. If Better Auth
+ * sends the user to /select-company (they belong to several companies),
+ * chooses pickOrgId there, exactly as src/pages/select-company.ts does.
+ */
+async function followToConsent(
+  authBase: string,
+  startUrl: string,
+  sessionCookie: string,
+  pickOrgId: string | undefined,
+): Promise<string> {
+  let next = startUrl;
+  for (let hop = 0; hop < 6; hop++) {
+    const response = await fetchFromWorker(new Request(next, { headers: { cookie: sessionCookie } }));
+    const location = response.headers.get("location");
+    if (response.status !== 302 || !location) {
+      throw new Error(`Expected a redirect, got ${response.status}: ${await response.text()}`);
+    }
+    const target = new URL(location, authBase);
+    if (target.pathname === "/consent") return location;
+    if (target.pathname !== "/select-company") {
+      next = target.toString();
+      continue;
+    }
+    if (!pickOrgId) throw new Error("The user belongs to several companies; say which one to connect as.");
+    const headers = { "content-type": "application/json", cookie: sessionCookie, origin: authBase };
+    const setActive = await fetchFromWorker(
+      new Request(`${authBase}/api/auth/organization/set-active`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ organizationId: pickOrgId }),
+      }),
+    );
+    if (!setActive.ok) throw new Error(`Choosing the company failed: ${setActive.status} ${await setActive.text()}`);
+    const proceed = await fetchFromWorker(
+      new Request(`${authBase}/api/auth/oauth2/continue`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ postLogin: true, oauth_query: target.search.slice(1) }),
+      }),
+    );
+    if (!proceed.ok) throw new Error(`Continuing after the company choice failed: ${proceed.status} ${await proceed.text()}`);
+    const { url } = (await proceed.json()) as { url: string };
+    if (new URL(url, authBase).pathname === "/consent") return url;
+    next = new URL(url, authBase).toString();
+  }
+  throw new Error("Too many redirects before the consent page.");
+}
+
+async function createTestAccount(): Promise<TestAccount> {
+  const { email, sessionCookie } = await signUpTestUser();
+  const connected = await connectTestUser(sessionCookie);
+  return { ...connected, email, sessionCookie };
+}
+
+/** Connects the same signed-in user again, this time as the given company (one they belong to). */
+export async function connectAsCompany(account: TestAccount, orgId: string): Promise<TestAccount> {
+  const connected = await connectTestUser(account.sessionCookie, orgId);
+  return { ...account, ...connected };
 }
 
 // Cached per test file: each file gets a fresh isolate (and fresh D1), so

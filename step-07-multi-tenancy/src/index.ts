@@ -11,8 +11,12 @@ import { z } from "zod";
 import { auth } from "./auth";
 import { signInPage } from "./pages/sign-in";
 import { consentPage } from "./pages/consent";
+import { acceptInvitationPage } from "./pages/accept-invitation";
+import { selectCompanyPage } from "./pages/select-company";
 import { forTenant, lookupTenantRoute, withDb } from "./db";
 import { requireAdmin, resolveTenant, type TenantContext } from "./tenant";
+import { companySettingsSchema, getSettings, updateSettings } from "./settings";
+import { MEMBER_ROLES, acceptInvitation, inviteMember, listCompaniesFor, removeMember } from "./members";
 import {
   BUSINESS_QUESTIONS,
   COMPARE_QUESTIONS,
@@ -565,6 +569,245 @@ function createServer(caller: TenantContext | undefined) {
     },
   );
 
+  // --- Company tools --------------------------------------------------
+  //
+  // None of these takes a company or user ID: the company is always the one
+  // this token speaks for (caller.orgId), and people are named by email.
+
+  server.registerTool(
+    "list_my_companies",
+    {
+      title: "List my companies",
+      description:
+        "List every company you belong to, with your role in each, and which " +
+        "one this connection is working in. A connection speaks for exactly " +
+        "one company for its whole life and no tool can change that: to work " +
+        "in another company, disconnect this connector and connect again, " +
+        "choosing that company when you sign in.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        companies: z.array(
+          z.object({
+            name: z.string().describe("The company's name."),
+            role: z.string().describe('Your role there: "admin" or "member".'),
+            current: z.boolean().describe("True for the company this connection is working in."),
+          }),
+        ),
+      }),
+      annotations: {
+        title: "List my companies",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      if (!caller) return noCallerError();
+      const companies = (await listCompaniesFor(caller.userId)).map((company) => ({
+        name: company.name,
+        role: company.role,
+        current: company.id === caller.orgId,
+      }));
+      const lines = companies.map((c) => `- ${c.name} (${c.role})${c.current ? " <- this connection" : ""}`);
+      const others = companies.some((c) => !c.current);
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `${companies.length} company(ies):\n${lines.join("\n")}` +
+              (others
+                ? "\nTo work in another company, disconnect this connector and connect again, choosing that company at sign-in."
+                : ""),
+          },
+        ],
+        structuredContent: { companies },
+      };
+    },
+  );
+
+  const settingsOutputSchema = z.object({ settings: companySettingsSchema });
+
+  server.registerTool(
+    "get_company_settings",
+    {
+      title: "Get company settings",
+      description:
+        "Read your own company's settings: its currency, the month its fiscal " +
+        "year starts and its large-sale threshold. Any member may read them. " +
+        "A company that has never changed them gets the defaults.",
+      inputSchema: z.object({}),
+      outputSchema: settingsOutputSchema,
+      annotations: {
+        title: "Get company settings",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      if (!caller) return noCallerError();
+      const { settings } = await getSettings(caller);
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Currency ${settings.currency}; fiscal year starts in month ${settings.fiscalYearStartMonth}; ` +
+              `large-sale threshold ${settings.salesThreshold}.`,
+          },
+        ],
+        structuredContent: { settings },
+      };
+    },
+  );
+
+  server.registerTool(
+    "update_company_settings",
+    {
+      title: "Update company settings",
+      description:
+        "Change your own company's settings: currency, fiscal year start " +
+        "month and large-sale threshold. Send only the fields to change; the " +
+        "others keep their values. Admin-only: a member who calls this gets " +
+        "a 403 error and nothing is changed.",
+      inputSchema: z
+        .object({
+          currency: companySettingsSchema.shape.currency.optional(),
+          fiscalYearStartMonth: companySettingsSchema.shape.fiscalYearStartMonth.optional(),
+          salesThreshold: companySettingsSchema.shape.salesThreshold.optional(),
+        })
+        .refine(
+          (value) =>
+            value.currency !== undefined ||
+            value.fiscalYearStartMonth !== undefined ||
+            value.salesThreshold !== undefined,
+          "Send at least one setting to change.",
+        ),
+      outputSchema: settingsOutputSchema,
+      annotations: {
+        title: "Update company settings",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ currency, fiscalYearStartMonth, salesThreshold }) => {
+      if (!caller) return noCallerError();
+      const denied = requireAdmin(caller, "update_company_settings");
+      if (denied) return denied;
+      const settings = await updateSettings(caller, { currency, fiscalYearStartMonth, salesThreshold });
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Saved. Currency ${settings.currency}; fiscal year starts in month ${settings.fiscalYearStartMonth}; ` +
+              `large-sale threshold ${settings.salesThreshold}.`,
+          },
+        ],
+        structuredContent: { settings },
+      };
+    },
+  );
+
+  server.registerTool(
+    "invite_member",
+    {
+      title: "Invite a member",
+      description:
+        "Invite a person to your company by email address, as a member or an " +
+        "admin. Admin-only. The server sends no email: this returns an invite " +
+        "link, which you must pass to that person yourself. They open it " +
+        "while signed in with that same, verified email address and accept. " +
+        "Inviting the same address again returns the same pending invitation.",
+      inputSchema: z.object({
+        email: z.string().email().max(254).describe("The email address of the person to invite."),
+        role: z.enum(MEMBER_ROLES).default("member").describe('Their role in your company: "member" (default) or "admin".'),
+      }),
+      outputSchema: z.object({
+        invitationId: z.string().describe("The invitation's ID."),
+        email: z.string().describe("The invited email address, in lower case."),
+        role: z.enum(MEMBER_ROLES),
+        expiresAt: z.string().describe("When the invitation stops working (ISO 8601)."),
+        acceptUrl: z.string().describe("The link to give to the invited person."),
+        alreadyInvited: z.boolean().describe("True if a pending invitation for this address already existed."),
+      }),
+      annotations: {
+        title: "Invite a member",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ email, role }) => {
+      if (!caller) return noCallerError();
+      const denied = requireAdmin(caller, "invite_member");
+      if (denied) return denied;
+      const result = await inviteMember(caller, email, role);
+      if (!result.ok) return { isError: true, content: [{ type: "text", text: result.message }] };
+      const invitation = result.value;
+      const acceptUrl = new URL("/accept-invitation", env.BETTER_AUTH_URL);
+      acceptUrl.searchParams.set("id", invitation.invitationId);
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `${invitation.alreadyInvited ? "Already invited" : "Invited"} ${invitation.email} as ${invitation.role}. ` +
+              `No email was sent. Give them this link: ${acceptUrl.toString()} (valid until ${invitation.expiresAt}).`,
+          },
+        ],
+        structuredContent: { ...invitation, acceptUrl: acceptUrl.toString() },
+      };
+    },
+  );
+
+  server.registerTool(
+    "remove_member",
+    {
+      title: "Remove a member",
+      description:
+        "Remove a person from your company, found by their email address. " +
+        "Admin-only. Their access ends on their very next call, even though " +
+        "their sign-in has not expired. You cannot remove yourself or the " +
+        "company's last admin.",
+      inputSchema: z.object({
+        email: z.string().email().max(254).describe("The email address of the member to remove."),
+      }),
+      outputSchema: z.object({
+        removed: z.object({
+          email: z.string(),
+          name: z.string(),
+          role: z.string(),
+        }),
+      }),
+      annotations: {
+        title: "Remove a member",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ email }) => {
+      if (!caller) return noCallerError();
+      const denied = requireAdmin(caller, "remove_member");
+      if (denied) return denied;
+      const result = await removeMember(caller, email);
+      if (!result.ok) return { isError: true, content: [{ type: "text", text: result.message }] };
+      const removed = result.value;
+      return {
+        content: [{ type: "text", text: `Removed ${removed.name} <${removed.email}> (${removed.role}) from your company.` }],
+        structuredContent: { removed },
+      };
+    },
+  );
+
   return server;
 }
 
@@ -653,6 +896,31 @@ const protectedMcpHandler = requireMcpAuth(
   { resource: env.MCP_RESOURCE, issuer: MCP_ISSUER },
 );
 
+// The invited person accepts on a signed-in page of this server, not through
+// the connector: the session cookie, not an OAuth token, says who they are.
+// The browser sends that cookie on any request to this site, so the origin
+// is checked to refuse a form posted from another site.
+async function acceptInvitationRequest(request: Request): Promise<Response> {
+  const origin = request.headers.get("origin");
+  if (origin !== new URL(env.BETTER_AUTH_URL).origin) {
+    return Response.json({ error: "This request did not come from this site." }, { status: 403 });
+  }
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    return Response.json({ error: "Sign in first, then open the invitation link again." }, { status: 401 });
+  }
+  const body = (await request.json().catch(() => null)) as { invitationId?: unknown } | null;
+  if (!body || typeof body.invitationId !== "string" || body.invitationId.length === 0) {
+    return Response.json({ error: "No invitation was given." }, { status: 400 });
+  }
+  const result = await acceptInvitation(
+    { id: session.user.id, email: session.user.email, emailVerified: session.user.emailVerified },
+    body.invitationId,
+  );
+  if (!result.ok) return Response.json({ error: result.message }, { status: 403 });
+  return Response.json(result.value);
+}
+
 // Every other path goes through Better Auth's handler, which answers
 // /api/auth/*, the OAuth endpoints under it (/api/auth/oauth2/*), and the
 // well-known discovery documents mcp() serves at the Worker's root
@@ -665,6 +933,9 @@ export default {
     if (url.pathname === "/mcp") return protectedMcpHandler(request);
     if (url.pathname === "/sign-in" && request.method === "GET") return signInPage();
     if (url.pathname === "/consent" && request.method === "GET") return consentPage();
+    if (url.pathname === "/select-company" && request.method === "GET") return selectCompanyPage();
+    if (url.pathname === "/accept-invitation" && request.method === "GET") return acceptInvitationPage();
+    if (url.pathname === "/accept-invitation" && request.method === "POST") return acceptInvitationRequest(request);
     return auth.handler(request);
   },
 } satisfies ExportedHandler<Env>;
