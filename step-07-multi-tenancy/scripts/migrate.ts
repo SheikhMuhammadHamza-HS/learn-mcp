@@ -21,7 +21,7 @@ import { Client } from "pg";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = join(__dirname, "..", "db", "migrations");
 
-function parseDotEnv(path: string): Record<string, string> {
+export function parseDotEnv(path: string): Record<string, string> {
   if (!existsSync(path)) return {};
   const vars: Record<string, string> = {};
   for (const line of readFileSync(path, "utf8").split("\n")) {

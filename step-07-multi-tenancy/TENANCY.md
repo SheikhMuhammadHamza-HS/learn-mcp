@@ -37,6 +37,16 @@ Neon implements "database per tenant" as one Neon project per tenant. This step 
 7. Migrations run against every tenant database with the same numbered files.
 8. An invitation is accepted only by a signed-in user whose verified email matches it. The server sends no email. (Confirmed when prompt 5 is built.)
 
+## How routing works (prompt 4)
+
+- The `tenants` table (migration 0007) lives in the shared database: `org_id`, `tier`, `database_binding`. A company with no row is on the shared tier. A dedicated company's row names a Hyperdrive binding such as `HYPERDRIVE_ENTERPRISE`.
+- A company reads only its own row (row-level security, set per transaction). The owner role used by migrations can list every row.
+- On every request, after the membership check, `lookupTenantRoute` reads that row and the tier goes into the tenant context. If the lookup fails, the request fails with 503. It never defaults to shared.
+- `forTenant(ctx, fn)` in `src/db.ts` is the router. It picks the shared `HYPERDRIVE` binding or the company's own, then runs the same transaction and `set_config` on both. A dedicated company whose binding is missing or badly named gets an error, never the shared database.
+- Tool code only calls `forTenant`. A test fails if tool code mentions the tier, a binding or Hyperdrive.
+- A dedicated database is a separate Neon project, so its roles and compute are its own and the same numbered migrations apply unchanged. `npm run db:migrate:all` migrates the shared database and then every dedicated one listed in `tenants`, using `DATABASE_URL_<NAME>` from `.env.migrate`.
+- Adding a dedicated company: create its Neon project, migrate it, add a Hyperdrive config (caching off) and a binding in `wrangler.jsonc`, insert its `tenants` row, then deploy. Bindings are fixed at deploy time, so a new dedicated company needs a deploy.
+
 ## Where this server touches company data, and the plan
 
 | # | Place | Today | Plan |

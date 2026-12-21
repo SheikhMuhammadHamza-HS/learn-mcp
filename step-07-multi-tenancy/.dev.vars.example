@@ -4,3 +4,7 @@ MCP_RESOURCE=http://localhost:8787/mcp
 # The Worker reaches Neon only through Hyperdrive from step 7 on and holds
 # no connection string of its own. The owner connection string used by the
 # migration scripts goes in .env.migrate instead (see .env.migrate.example).
+# Local Hyperdrive connection strings, one per binding in wrangler.jsonc
+# (connector role, not the owner). Needed for `wrangler dev` and `npm test`.
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=replace-with-the-shared-database-connector-connection-string
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE=replace-with-the-enterprise-database-connector-connection-string

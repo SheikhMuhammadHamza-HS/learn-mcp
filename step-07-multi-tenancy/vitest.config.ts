@@ -34,8 +34,10 @@ export default defineConfig({
     // test/db/**/*.test.ts runs separately, in plain Node, via
     // vitest.db.config.ts — see that file's comment for why.
     exclude: ["**/node_modules/**", "**/dist/**", "test/db/**"],
-    // db-smoke.test.ts makes a real network round trip to Neon; the
-    // default 5s is occasionally too tight for that one connection.
-    testTimeout: 15_000,
+    // Every /mcp request now makes its own round trips to Neon (the
+    // tenants lookup, then the tool's own query), and a test that calls
+    // several tools in a row adds them up. Run from a laptop far from the
+    // Neon region that is slow, so the old 15s was too tight.
+    testTimeout: 45_000,
   },
 });

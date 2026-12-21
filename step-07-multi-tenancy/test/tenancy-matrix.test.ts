@@ -25,7 +25,7 @@ describe("tenancy data matrix: company B never sees company A's sales data", () 
     companyA = await getCachedAccountIds();
     companyB = await createSecondTestAccount();
 
-    await forTenant({ userId: companyA.userId, orgId: companyA.orgId, role: "admin", tier: "shared" }, async (client) => {
+    await forTenant({ userId: companyA.userId, orgId: companyA.orgId, role: "admin", tier: "shared", databaseBinding: null }, async (client) => {
       await client.query("insert into categories (org_id, category_id, name) values ($1, 1, 'Matrix test category')", [
         companyA.orgId,
       ]);
@@ -50,7 +50,7 @@ describe("tenancy data matrix: company B never sees company A's sales data", () 
 
   afterAll(async () => {
     // Leave the dev branch exactly as this test file found it.
-    await forTenant({ userId: companyA.userId, orgId: companyA.orgId, role: "admin", tier: "shared" }, async (client) => {
+    await forTenant({ userId: companyA.userId, orgId: companyA.orgId, role: "admin", tier: "shared", databaseBinding: null }, async (client) => {
       await client.query("delete from order_items where org_id = $1", [companyA.orgId]);
       await client.query("delete from orders where org_id = $1", [companyA.orgId]);
       await client.query("delete from products where org_id = $1", [companyA.orgId]);

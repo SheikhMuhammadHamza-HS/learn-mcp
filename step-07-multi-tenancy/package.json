@@ -8,6 +8,7 @@
     "deploy": "wrangler deploy",
     "typecheck": "wrangler types && tsc",
     "db:migrate": "node scripts/migrate.ts",
+    "db:migrate:all": "node scripts/migrate-all.ts",
     "db:seed-company": "node scripts/seed-company.ts",
     "test": "vitest run --config vitest.config.ts && vitest run --config vitest.db.config.ts"
   },

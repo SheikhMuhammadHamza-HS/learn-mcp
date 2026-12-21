@@ -18,6 +18,14 @@ export interface TenantContext {
   userId: string;
   role: string;
   tier: Tier;
+  /** Name of the Hyperdrive binding for a dedicated company, else null. Only the router (src/db.ts) reads it. */
+  databaseBinding: string | null;
+}
+
+/** Where a company's data lives, as recorded in the tenants table. */
+export interface TenantRoute {
+  tier: Tier;
+  databaseBinding: string | null;
 }
 
 /** Carried by every queue message, Workflow run, task and event (steps 11 to 15). */
@@ -31,12 +39,6 @@ export type TenantResolution =
   | { ok: true; tenant: TenantContext }
   | { ok: false; status: 401 | 403; error: string; description: string };
 
-// Which tier a company is on. Every company is shared until prompt 4 adds
-// the tenants table and the router; this is the one line that changes then.
-function tierFor(_orgId: string): Tier {
-  return "shared";
-}
-
 /**
  * Turns verified token claims into a TenantContext, or says why not.
  * `sub` and `orgId` are the token's own claims (signature, issuer, audience
@@ -47,6 +49,7 @@ function tierFor(_orgId: string): Tier {
 export async function resolveTenant(
   claims: { sub?: unknown; orgId?: unknown },
   authDb: D1Database,
+  lookupRoute: (orgId: string) => Promise<TenantRoute>,
 ): Promise<TenantResolution> {
   const userId = typeof claims.sub === "string" && claims.sub.length > 0 ? claims.sub : undefined;
   const orgId = typeof claims.orgId === "string" && claims.orgId.length > 0 ? claims.orgId : undefined;
@@ -72,7 +75,13 @@ export async function resolveTenant(
       description: "You are no longer a member of this company.",
     };
   }
-  return { ok: true, tenant: { orgId, userId, role: membership.role, tier: tierFor(orgId) } };
+  // Only a current member reaches the tenants lookup. If it throws, the
+  // request fails; it never defaults to the shared tier.
+  const route = await lookupRoute(orgId);
+  return {
+    ok: true,
+    tenant: { orgId, userId, role: membership.role, tier: route.tier, databaseBinding: route.databaseBinding },
+  };
 }
 
 /**

@@ -11,7 +11,7 @@ import { z } from "zod";
 import { auth } from "./auth";
 import { signInPage } from "./pages/sign-in";
 import { consentPage } from "./pages/consent";
-import { forTenant, withDb } from "./db";
+import { forTenant, lookupTenantRoute, withDb } from "./db";
 import { requireAdmin, resolveTenant, type TenantContext } from "./tenant";
 import {
   BUSINESS_QUESTIONS,
@@ -575,11 +575,18 @@ function extractCaller(ctx: McpRequestContext): TenantContext | undefined {
     typeof extra.userId !== "string" ||
     typeof extra.orgId !== "string" ||
     typeof extra.role !== "string" ||
-    (extra.tier !== "shared" && extra.tier !== "dedicated")
+    (extra.tier !== "shared" && extra.tier !== "dedicated") ||
+    (extra.databaseBinding !== null && typeof extra.databaseBinding !== "string")
   ) {
     return undefined;
   }
-  return { userId: extra.userId, orgId: extra.orgId, role: extra.role, tier: extra.tier };
+  return {
+    userId: extra.userId,
+    orgId: extra.orgId,
+    role: extra.role,
+    tier: extra.tier,
+    databaseBinding: extra.databaseBinding,
+  };
 }
 
 // Created once, when the Worker's isolate starts. Streamable HTTP is
@@ -609,7 +616,18 @@ const protectedMcpHandler = requireMcpAuth(
     // (src/tenant.ts). The role is never read from the token: it is looked
     // up fresh here on every request, so a demotion or removal takes effect
     // on the very next call, per AGENTS.md's multi-tenancy rule.
-    const resolved = await resolveTenant(accessTokenClaims, env.AUTH_DB);
+    let resolved;
+    try {
+      resolved = await resolveTenant(accessTokenClaims, env.AUTH_DB, lookupTenantRoute);
+    } catch (error) {
+      // The tenants lookup failed. Refuse the request: guessing "shared"
+      // could send a dedicated company's call to the wrong database.
+      console.error("tenant lookup failed:", error);
+      return Response.json(
+        { error: "temporarily_unavailable", error_description: "Could not determine your company's database. Try again." },
+        { status: 503 },
+      );
+    }
     if (!resolved.ok) {
       return Response.json(
         { error: resolved.error, error_description: resolved.description },
@@ -622,7 +640,13 @@ const protectedMcpHandler = requireMcpAuth(
       token: request.headers.get("authorization")?.slice("Bearer ".length) ?? "",
       clientId: typeof accessTokenClaims.client_id === "string" ? accessTokenClaims.client_id : "",
       scopes: scope.length > 0 ? scope.split(" ") : [],
-      extra: { userId: tenant.userId, orgId: tenant.orgId, role: tenant.role, tier: tenant.tier },
+      extra: {
+        userId: tenant.userId,
+        orgId: tenant.orgId,
+        role: tenant.role,
+        tier: tenant.tier,
+        databaseBinding: tenant.databaseBinding,
+      },
     };
     return handler.fetch(request, { authInfo });
   },

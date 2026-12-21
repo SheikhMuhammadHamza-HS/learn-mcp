@@ -20,6 +20,15 @@
       "binding": "HYPERDRIVE",
       "id": "c0b6c14dc95d43dab0bb0294aa693f81",
     },
+    // The enterprise company's own Neon database (a separate Neon project),
+    // reached as its connector role, caching off. The name must start with
+    // HYPERDRIVE_ and match the database_binding in that company's tenants
+    // row (migration 0007). A new dedicated company needs a binding here
+    // and a deploy, because Worker bindings are fixed at deploy time.
+    {
+      "binding": "HYPERDRIVE_ENTERPRISE",
+      "id": "8809fc0785b74d73822f42a3a93c8bfb",
+    },
   ],
   // The production values: Workers reads this `vars` block for a deployed
   // Worker. `.dev.vars` (git-ignored, localhost values) overrides them for

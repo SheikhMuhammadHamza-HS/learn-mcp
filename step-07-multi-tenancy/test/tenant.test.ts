@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { requireAdmin, resolveTenant, tenantEnvelope, tenantKey, tenantObjectName } from "../src/tenant";
 import { callTool, createSecondTestAccount, listTools, rawMcpPost } from "./helpers";
 
+const sharedRoute = async () => ({ tier: "shared" as const, databaseBinding: null });
+
 const A = { orgId: "orgA", userId: "userA" };
 const B = { orgId: "orgB", userId: "userB" };
 
@@ -57,8 +59,8 @@ describe("tenantEnvelope", () => {
 
 describe("requireAdmin", () => {
   it("lets an admin through and gives a member a 403-style error", () => {
-    expect(requireAdmin({ ...A, role: "admin", tier: "shared" }, "some_tool")).toBeUndefined();
-    const denied = requireAdmin({ ...A, role: "member", tier: "shared" }, "some_tool");
+    expect(requireAdmin({ ...A, role: "admin", tier: "shared", databaseBinding: null }, "some_tool")).toBeUndefined();
+    const denied = requireAdmin({ ...A, role: "member", tier: "shared", databaseBinding: null }, "some_tool");
     expect(denied?.isError).toBe(true);
     expect((denied?.content[0] as { text: string }).text).toContain("403");
   });
@@ -66,25 +68,25 @@ describe("requireAdmin", () => {
 
 describe("resolveTenant", () => {
   it("rejects a token that has no company or no user", async () => {
-    const noOrg = await resolveTenant({ sub: "u1" }, env.AUTH_DB);
-    const noUser = await resolveTenant({ orgId: "o1" }, env.AUTH_DB);
+    const noOrg = await resolveTenant({ sub: "u1" }, env.AUTH_DB, sharedRoute);
+    const noUser = await resolveTenant({ orgId: "o1" }, env.AUTH_DB, sharedRoute);
     expect(noOrg).toMatchObject({ ok: false, status: 401 });
     expect(noUser).toMatchObject({ ok: false, status: 401 });
   });
 
   it("resolves company, user, current role and tier for a member", async () => {
     const account = await createSecondTestAccount();
-    const resolved = await resolveTenant({ sub: account.userId, orgId: account.orgId }, env.AUTH_DB);
+    const resolved = await resolveTenant({ sub: account.userId, orgId: account.orgId }, env.AUTH_DB, sharedRoute);
     expect(resolved).toEqual({
       ok: true,
-      tenant: { orgId: account.orgId, userId: account.userId, role: "admin", tier: "shared" },
+      tenant: { orgId: account.orgId, userId: account.userId, role: "admin", tier: "shared", databaseBinding: null },
     });
   });
 
   it("refuses a user who is a member of a different company, not the one in the token", async () => {
     const a = await createSecondTestAccount();
     const b = await createSecondTestAccount();
-    const resolved = await resolveTenant({ sub: a.userId, orgId: b.orgId }, env.AUTH_DB);
+    const resolved = await resolveTenant({ sub: a.userId, orgId: b.orgId }, env.AUTH_DB, sharedRoute);
     expect(resolved).toMatchObject({ ok: false, status: 403 });
   });
 });
