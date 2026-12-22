@@ -143,6 +143,36 @@ Every attempt in the table above failed, as required: no marker of company B rea
 
 ### Limits to know
 
+- **The Neon owner role bypasses row-level security** (it has `BYPASSRLS`, checked with `select rolbypassrls from pg_roles where rolname = current_user`), even with `FORCE ROW LEVEL SECURITY`. Only the `connector` role, which the Worker uses, is held to the policies. So any SQL typed in the Neon console or run by a script with the owner string sees and changes every company's rows: always write `where org_id = ...` yourself, and never rely on `set_config` to narrow an owner session. A cleanup run without a `WHERE` once deleted every company's rows on both databases while setting up the deployed test; the demo company was rebuilt from the staging tables.
 - The fixed test companies stay in `tenants` in the shared database. They are harmless (no members, no data between runs), but they are test rows.
 - `company_settings` rows are not deleted by the suite (the connector has no `delete` on that table, on purpose), so each run leaves one row for company A's random id.
 - A connector session could, with raw SQL, call `set_config` and name another company. No tool runs SQL from the caller, so this is not reachable through the server, but it is the reason tools must never build SQL from input.
+
+## Deployed test (prompt 8)
+
+Deployed as `learn-mcp-step-07` at `https://learn-mcp-step-07.hamza-mcp.workers.dev` (secret `BETTER_AUTH_SECRET` set with `wrangler secret put`, auth migrations already on the remote D1, Hyperdrive and KV bindings from `wrangler.jsonc`). Tested by hand on 2026-12-22 with Claude and ChatGPT, using three real sign-ups on the deployed server.
+
+| User | Client | Company | Tier |
+|---|---|---|---|
+| Ali | Claude | Alpha (own company, admin) | shared |
+| Bilal | ChatGPT | Beta (own company, admin) | dedicated (`HYPERDRIVE_ENTERPRISE`) |
+| Chand | Claude | Gamma (own company, admin) and Beta (member, by invitation) | shared and dedicated |
+
+Setup done by hand: Beta's row in `tenants` (tier `dedicated`, binding `HYPERDRIVE_ENTERPRISE`) in the shared database, the sample data copied into Alpha (shared database) and Beta (enterprise database) with `npm run db:seed-company`, and Chand's `emailVerified` set in the remote D1 (the invitation limit above).
+
+What was tried, and the result reported after the run:
+
+| Try | Result |
+|---|---|
+| List orders as Ali and as Bilal | Both work. The two companies hold the same copy of the sample data, so the answers look alike; that is expected, not a leak. |
+| Bilal creates an order dated 2031-03-15; Ali asks for orders in that range, for that date, and for Beta's company id | Ali sees nothing of it and no tool takes a company id. |
+| Settings: Ali (admin) changes them; Bilal reads his own | Allowed for the admin; Bilal still has his own settings. |
+| Chand as a member of Beta tries to change settings | Refused (403, admin-only). As admin of Gamma the same change works. |
+| Reconnect as a different company, and Chand (two companies) picks Beta, Gamma and Beta in turn on the deployed server | The company picker worked each time, with no loop. |
+| Bilal removes Chand | Chand's Beta connection is refused on the next call; Gamma keeps working. |
+
+### Confirming which database a company's queries reached
+
+1. **The tenants row.** In the Neon SQL Editor of the shared database: `select org_id, tier, database_binding from tenants;` shows where each company is routed (no row means shared).
+2. **The row itself.** Run `select org_id, order_id, order_date from orders where org_id = '<company id>' and order_date = '2031-03-15';` in each database. The order Bilal created is in the enterprise project and not in the shared one. Always add the `where org_id` yourself (see the owner role note above).
+3. **Hyperdrive metrics.** In the Cloudflare dashboard, the `HYPERDRIVE_ENTERPRISE` config's query count rises only for Beta. The shared config rises for every request, because each request reads `tenants` there first.

@@ -49,7 +49,23 @@ function resolveDatabaseUrl(): string {
 }
 
 /** Exported so tests (or a future onboarding tool) can call it directly. */
+/**
+ * A company id is a short token of letters, digits, "-" and "_" (Better
+ * Auth's ids, or the demo company's uuid). Anything else is refused, so a
+ * connection string or other pasted text can never become a company id. The
+ * error never repeats the value: it may be a secret.
+ */
+export function assertLooksLikeCompanyId(value: string): void {
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(value)) {
+    throw new Error(
+      "TARGET_ORG_ID does not look like a company id (8 to 64 letters, digits, - or _). " +
+        "Copy the org_id of the company from the auth database, not a connection string. The value is not shown here on purpose.",
+    );
+  }
+}
+
 export async function seedCompany(databaseUrl: string, targetOrgId: string): Promise<void> {
+  assertLooksLikeCompanyId(targetOrgId);
   if (targetOrgId === DEMO_ORG_ID) {
     throw new Error("TARGET_ORG_ID must not be the demo company's own id.");
   }
