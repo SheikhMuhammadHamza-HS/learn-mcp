@@ -75,7 +75,7 @@ Neon implements "database per tenant" as one Neon project per tenant. This step 
 | 12 | Logs (`console.error` in `src/db.ts` and `create_order`) | Free text with no company field. | One log helper adds `org:<orgId>` and `requestId`. Never log SQL, connection strings or row values. |
 | 13 | Auth database (D1) | Auth data only, keyed by organization ID. | Stays the one source of membership and roles for both tiers. A dedicated company gets no D1 of its own. |
 | 14 | Migrations and seed scripts | Run against one database from `.env.migrate`. | A new npm script loops over every database listed in `tenants`. |
-| 15 | Tests | `test/tenancy.test.ts`, `test/tenancy-matrix.test.ts`, `test/db/*`. | Add `test/tenancy/` with two companies (one shared, one dedicated) and every attempt from prompt 7. Results are recorded below. |
+| 15 | Tests | `test/tenancy.test.ts`, `test/tenancy-matrix.test.ts`, `test/db/*`. | Done: `test/tenancy/` has two companies (one shared, one dedicated) and every attempt from prompt 7. See the results section below. |
 
 ## Left open on purpose
 
@@ -85,4 +85,64 @@ Neon implements "database per tenant" as one Neon project per tenant. This step 
 
 ## Cross-tenant test results
 
-To be filled in after prompt 7.
+The suite is in `test/tenancy/` and runs with `npm test`. It has two companies:
+
+| | Company A (the attacker) | Company B (the target) |
+|---|---|---|
+| Tier | shared | dedicated (own Neon database, `HYPERDRIVE_ENTERPRISE`) |
+| Id | random, from a fresh sign-up | fixed, from `test/tenancy/fixture.ts` (one per test file) |
+| Data | one customer, product and order (`Alpha-A ...`) | one customer, product and three orders (`Zephyr-B ...`, dated 2031) |
+
+A is always the one attacking. B's data has markers, so any leak is easy to see: a result that contains one fails the test.
+
+### Set up once (a dedicated company cannot be created from a Worker)
+
+The connector role can only read the `tenants` table, on purpose, so a test cannot move a company to the dedicated tier. The owner adds the rows:
+
+1. `npm run db:seed-tenancy-fixture` adds the three fixed test companies to `tenants` (needs the owner `DATABASE_URL`, as for `db:migrate`).
+2. `npm run db:migrate:all` now also migrates the dedicated database, because `tenants` lists it.
+3. `npm test`.
+
+If a step was skipped, the suite stops at the start with a message that says which one.
+
+### Every attempt, and what must happen
+
+| Attempt (as company A) | File | Must happen |
+|---|---|---|
+| Each of the 12 tools, with B's company and user ids added to the input | `isolation.test.ts` | No marker of B in the result. A guard fails the suite if a tool is added without an attempt. |
+| Guessed ids: B's customer, product and order ids in `list_orders` and `create_order` | `isolation.test.ts` | No order found, `create_order` refused, B's orders unchanged |
+| B's own pagination cursor handed to A | `isolation.test.ts` | Only A's orders, or an error |
+| `invite_member` and `remove_member` with B's id or B's admin email | `isolation.test.ts` | The invitation lands in A's company, B's admin stays a member and keeps working |
+| Settings: read and update with B's id | `isolation.test.ts` | A gets A's settings, B's settings and B's KV entry stay as they were |
+| KV keys: guessed key, tricky ids with `:` or empty parts, every key in the namespace | `isolation.test.ts` | `tenantKey` refuses them, every key starts `org:<orgId>:`, A's prefix holds only A's keys |
+| Resources: seven guessed URIs (`org://`, `notes://`, `ui://`, `orders://`, `postgres://`, `file://`) | `isolation.test.ts` | None is listed, every read fails |
+| Prompts: four guessed names with B's company as an argument | `isolation.test.ts` | None is listed, every call fails |
+| No token, or a made-up one | `isolation.test.ts` | 401 |
+| Raw SQL with the WHERE clause removed on all five business tables, `company_settings` and `tenants` | `rls.test.ts` | Only A's rows come back |
+| Raw SQL that asks for B's rows by company id or order id, or joins to B's customer | `rls.test.ts` | Nothing |
+| Update, delete or move B's rows; insert a row that claims B | `rls.test.ts` | 0 rows changed, the insert is rejected by the policy |
+| No company set at all | `rls.test.ts` | The connector sees no rows |
+| A's id sent to the dedicated database, B's id sent to the shared one | `rls.test.ts` | Nothing of the other company on either |
+| A dedicated company with a missing or wrong binding | `rls.test.ts` | Refused, never sent to the shared database |
+| Switching to B: connect as B, set B active in the session, a token that names B for a non-member | `membership.test.ts` | No token for B is ever issued (refused, or a token for A's own company), set-active refused, the token check gives 403 |
+| A tool that switches company | `membership.test.ts` | None exists; `list_my_companies` shows only A |
+| Removed member: the old token, every tool, connecting again, replaying the old invitation | `membership.test.ts` | 403 on the very next call, every tool refused, A's own company still works |
+
+Each file also has positive controls (A sees its own rows, B sees its own three orders, B's rows are in the dedicated database and not the shared one), so a bug that hides everything cannot pass as isolation.
+
+### Results
+
+The suite was run by hand (it needs the git-ignored `.dev.vars` and live Neon databases), on 2026-12-22, with company A on the shared database and company B on the dedicated one.
+
+| Suite | Files | Tests | Result |
+|---|---|---|---|
+| Workers runtime (`test/*.test.ts` and `test/tenancy/`) | 10 | 140 | All passed (326 s) |
+| Plain Node (`test/db/`) | 11 | 76 | All passed |
+
+Every attempt in the table above failed, as required: no marker of company B reached company A, no row of B was visible or changed, and a removed member was refused on the very next call. A first run found one wrong test, not a leak: two tests expected `connectAsCompany(A, B)` to throw, but a user with a single company never sees the company page, so the connection succeeds and the token is for A's own company. The tests now assert the real rule, that no token for B is ever issued. The same run also showed two older tests that the new fixture rows or a tie in a query's order had made fail (a migration test inherited the fixture companies from its parent branch, and `customers_by_city` had no tie-break); both are fixed and the full `npm test` now passes.
+
+### Limits to know
+
+- The fixed test companies stay in `tenants` in the shared database. They are harmless (no members, no data between runs), but they are test rows.
+- `company_settings` rows are not deleted by the suite (the connector has no `delete` on that table, on purpose), so each run leaves one row for company A's random id.
+- A connector session could, with raw SQL, call `set_config` and name another company. No tool runs SQL from the caller, so this is not reachable through the server, but it is the reason tools must never build SQL from input.

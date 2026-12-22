@@ -40,6 +40,10 @@ beforeAll(async () => {
   // Make sure the shared database has the tenants table (0007), whatever
   // state its parent branch is in, then register a dedicated company.
   await runMigrations(shared.databaseUrl);
+  // The branch is a copy of step-07, which now lists the dedicated test
+  // companies of test/tenancy/. This throwaway copy must start with none, so
+  // only the company registered below is migrated.
+  await query(shared.databaseUrl, "delete from tenants");
   await query(
     shared.databaseUrl,
     "insert into tenants (org_id, tier, database_binding) values ($1, 'dedicated', 'HYPERDRIVE_TESTCO')",

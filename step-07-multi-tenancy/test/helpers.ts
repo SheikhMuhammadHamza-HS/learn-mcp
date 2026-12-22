@@ -390,6 +390,10 @@ export async function listResources(token?: string) {
   return withClient((client) => client.listResources(), token);
 }
 
+export async function listPrompts(token?: string) {
+  return withClient((client) => client.listPrompts(), token);
+}
+
 export async function readResource(uri: string, token?: string) {
   return withClient((client) => client.readResource({ uri }), token);
 }

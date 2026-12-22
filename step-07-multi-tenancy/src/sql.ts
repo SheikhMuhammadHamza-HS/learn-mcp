@@ -229,7 +229,7 @@ export async function runBusinessQuestion(
          from customers
          where org_id = $1
          group by city
-         order by customer_count desc`,
+         order by customer_count desc, city`,
         [orgId],
       );
     case "recent_orders":
