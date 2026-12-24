@@ -1,0 +1,2 @@
+# The root .gitignore ignores every .env.* file; keep this example committed.
+!.env.embed.example

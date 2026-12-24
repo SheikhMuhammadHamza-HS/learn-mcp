@@ -95,8 +95,14 @@ export async function seedCompany(databaseUrl: string, targetOrgId: string): Pro
       "select category_id, name from categories where org_id = $1",
       [DEMO_ORG_ID],
     );
-    const { rows: products } = await client.query<{ product_id: number; category_id: number; name: string; price: string }>(
-      "select product_id, category_id, name, price from products where org_id = $1",
+    const { rows: products } = await client.query<{
+      product_id: number;
+      category_id: number;
+      name: string;
+      price: string;
+      description: string | null;
+    }>(
+      "select product_id, category_id, name, price, description from products where org_id = $1",
       [DEMO_ORG_ID],
     );
     const { rows: orders } = await client.query<{ order_id: number; customer_id: number; order_date: string }>(
@@ -129,9 +135,14 @@ export async function seedCompany(databaseUrl: string, targetOrgId: string): Pro
     }
     for (const row of products) {
       await client.query(
-        `insert into products (org_id, product_id, category_id, name, price) values ($1, $2, $3, $4, $5)
-         on conflict (org_id, product_id) do nothing`,
-        [targetOrgId, row.product_id, row.category_id, row.name, row.price],
+        // Migration 0009 added descriptions. A company seeded before it has
+        // its products but no descriptions, so a repeat run fills only an
+        // empty description and changes nothing else. Embeddings are not
+        // copied: npm run embed makes them for each company.
+        `insert into products (org_id, product_id, category_id, name, price, description) values ($1, $2, $3, $4, $5, $6)
+         on conflict (org_id, product_id) do update set description = excluded.description
+         where products.description is null`,
+        [targetOrgId, row.product_id, row.category_id, row.name, row.price, row.description],
       );
     }
     for (const row of orders) {

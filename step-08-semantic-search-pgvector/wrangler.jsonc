@@ -37,6 +37,17 @@
 	"vars": {
 		"BETTER_AUTH_URL": "https://learn-mcp-step-08.hamza-mcp.workers.dev",
 		"MCP_RESOURCE": "https://learn-mcp-step-08.hamza-mcp.workers.dev/mcp",
+		// Which embedder src/embeddings.ts uses: "workers-ai" (bge-m3 through
+		// the AI binding) for the deployed Worker. Tests set "test" in
+		// vitest.config.ts, so they need no network and no Cloudflare login.
+		"EMBEDDINGS": "workers-ai",
+	},
+	// Workers AI, for embedding questions and new policy documents with
+	// @cf/baai/bge-m3 (1,024 numbers per text). Always remote: it runs on
+	// Cloudflare, so `wrangler dev` with it needs a login. Tests turn remote
+	// bindings off and use the test embedder instead.
+	"ai": {
+		"binding": "AI",
 	},
 	// Works around esbuild bundling "ZodLazy is not a constructor" when
 	// Better Auth's packages pull in zod's own internal modules through a

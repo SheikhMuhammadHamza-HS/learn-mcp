@@ -28,6 +28,13 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
+      // No remote bindings (Workers AI is one): tests and CI need no
+      // network to Cloudflare and no login. Embeddings come from the
+      // deterministic test embedder instead, selected below.
+      remoteBindings: false,
+      miniflare: {
+        bindings: { EMBEDDINGS: "test" },
+      },
     }),
   ],
   test: {
