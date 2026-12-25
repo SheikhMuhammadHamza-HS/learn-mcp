@@ -12,6 +12,15 @@ import { BGE_M3_MODEL, TEST_MODEL, toVectorLiteral } from "./embeddings.ts";
 // nearest first, with a LIMIT: the only shape a vector index can serve
 // later. similarity is 1 - cosine distance, so 1 is the same meaning.
 
+/** The policy search, shared with scripts/explain-search.ts so EXPLAIN shows the real query. */
+export const POLICY_SEARCH_SQL = `select p.document_id, d.title, p.line, p.content,
+            1 - (p.embedding <=> $2::vector) as similarity
+     from policy_passages p
+     join policy_documents d on d.org_id = p.org_id and d.document_id = p.document_id
+     where p.org_id = $1 and p.embedding_model = $3
+     order by p.embedding <=> $2::vector
+     limit $4`;
+
 /** How many passages search_sales_policy returns at most. */
 export const POLICY_RESULT_LIMIT = 3;
 
@@ -34,6 +43,17 @@ export function thresholdFor(model: string): number {
   const threshold = SIMILARITY_THRESHOLDS[model];
   if (threshold === undefined) throw new Error(`No similarity threshold is set for ${model}.`);
   return threshold;
+}
+
+/**
+ * Lets an HNSW index (migration 0010) keep scanning until enough of this
+ * company's rows pass the org_id filter, instead of stopping at its first 40
+ * candidates from every company. strict_order keeps results in exact distance
+ * order. Local to the transaction. Has no effect when the planner scans the
+ * table instead, as it does at today's size.
+ */
+async function useIterativeIndexScan(client: Client): Promise<void> {
+  await client.query("select set_config('hnsw.iterative_scan', 'strict_order', true)");
 }
 
 export interface PolicyPassageHit {
@@ -59,6 +79,7 @@ export async function searchPolicyPassages(
   // Only the eval script passes this, to see raw scores while tuning; the tool never does.
   threshold: number = thresholdFor(model),
 ): Promise<PolicySearchResult> {
+  await useIterativeIndexScan(client);
   const { rows } = await client.query<{
     document_id: string;
     title: string;
@@ -66,13 +87,7 @@ export async function searchPolicyPassages(
     content: string;
     similarity: number;
   }>(
-    `select p.document_id, d.title, p.line, p.content,
-            1 - (p.embedding <=> $2::vector) as similarity
-     from policy_passages p
-     join policy_documents d on d.org_id = p.org_id and d.document_id = p.document_id
-     where p.org_id = $1 and p.embedding_model = $3
-     order by p.embedding <=> $2::vector
-     limit $4`,
+    POLICY_SEARCH_SQL,
     [orgId, toVectorLiteral(questionVector), model, POLICY_RESULT_LIMIT],
   );
 
@@ -164,6 +179,7 @@ export async function searchProducts(
   limit: number,
   threshold: number = thresholdFor(model),
 ): Promise<ProductSearchResult> {
+  await useIterativeIndexScan(client);
   const { rows } = await client.query<{
     product_id: number;
     name: string;
