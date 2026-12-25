@@ -12,7 +12,8 @@
     "db:seed-tenancy-fixture": "node scripts/seed-tenancy-fixture.ts",
     "db:seed-company": "node scripts/seed-company.ts",
     "test": "vitest run --config vitest.config.ts && vitest run --config vitest.db.config.ts",
-    "embed": "node scripts/embed.ts"
+    "embed": "node scripts/embed.ts",
+    "eval:retrieval": "node scripts/eval-retrieval.ts"
   },
   "dependencies": {
     "@better-auth/cimd": "1.7.30",

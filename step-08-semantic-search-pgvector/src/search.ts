@@ -1,5 +1,5 @@
 import type { Client } from "pg";
-import { BGE_M3_MODEL, TEST_MODEL, toVectorLiteral } from "./embeddings";
+import { BGE_M3_MODEL, TEST_MODEL, toVectorLiteral } from "./embeddings.ts";
 // policy_documents / policy_passages writes live here too, beside the reads,
 // so every query on these tables is in one file with its org_id filter.
 
@@ -23,7 +23,11 @@ export const POLICY_RESULT_LIMIT = 3;
  */
 export const SIMILARITY_THRESHOLDS: Record<string, number> = {
   [TEST_MODEL]: 0.3,
-  [BGE_M3_MODEL]: 0.5,
+  // Tuned with evals/retrieval.json on 2026-12-25: every expected rule scored
+  // 0.629 or more, every off-topic top hit 0.424 or less, so 0.53 sits near
+  // the middle with room on both sides. Re-run npm run eval:retrieval after
+  // any change to the policies, the passage split or the model.
+  [BGE_M3_MODEL]: 0.53,
 };
 
 export function thresholdFor(model: string): number {
@@ -52,8 +56,9 @@ export async function searchPolicyPassages(
   orgId: string,
   questionVector: number[],
   model: string,
+  // Only the eval script passes this, to see raw scores while tuning; the tool never does.
+  threshold: number = thresholdFor(model),
 ): Promise<PolicySearchResult> {
-  const threshold = thresholdFor(model);
   const { rows } = await client.query<{
     document_id: string;
     title: string;
@@ -157,8 +162,8 @@ export async function searchProducts(
   requestVector: number[],
   model: string,
   limit: number,
+  threshold: number = thresholdFor(model),
 ): Promise<ProductSearchResult> {
-  const threshold = thresholdFor(model);
   const { rows } = await client.query<{
     product_id: number;
     name: string;

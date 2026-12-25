@@ -87,7 +87,7 @@ export function readPolicyFolder(folder: string): { documentId: string; document
   });
 }
 
-function settings(): Record<string, string | undefined> {
+export function embedSettings(): Record<string, string | undefined> {
   const fromFile = parseDotEnv(join(STEP_DIR, ".env.embed"));
   const pick = (name: string): string | undefined => process.env[name] ?? fromFile[name];
   return {
@@ -110,7 +110,7 @@ export function scriptEmbedder(values: Record<string, string | undefined>): Embe
 }
 
 /** The owner connection string of a company's own database, chosen as the tenant router chooses it. */
-async function ownerUrlFor(orgId: string, sharedUrl: string, env: Record<string, string>): Promise<string> {
+export async function ownerUrlFor(orgId: string, sharedUrl: string, env: Record<string, string>): Promise<string> {
   const client = new Client({ connectionString: sharedUrl });
   client.on("error", (error) => console.error("pg Client error:", error));
   await client.connect();
@@ -196,7 +196,7 @@ export async function embedCompany(
 }
 
 async function main(): Promise<void> {
-  const values = settings();
+  const values = embedSettings();
   const companies = parseEmbedOrgs(values.EMBED_ORGS);
   const embedder = scriptEmbedder(values);
   const migrateEnv = parseDotEnv(join(STEP_DIR, ".env.migrate"));

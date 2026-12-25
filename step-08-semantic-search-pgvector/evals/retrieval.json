@@ -1,0 +1,85 @@
+{
+  "about": "Fixed retrieval question set (book lesson 19.16). Questions are in the user's words, not the policy's. 'company' is the policy folder (policies/<company>/), mapped to a real company id by EMBED_ORGS. 'expect' is the document id and line that must be in the top three, or \"abstain\". Line numbers are lines in the policy file, counted from 1.",
+  "questions": [
+    {
+      "id": "alpha-first-order-discount",
+      "company": "alpha",
+      "question": "How much off can I give someone placing their very first order with us?",
+      "expect": { "document": "discounts", "line": 3 }
+    },
+    {
+      "id": "alpha-opened-item",
+      "company": "alpha",
+      "question": "A customer opened the box and now wants to send it back. What can they get?",
+      "expect": { "document": "returns", "line": 4 }
+    },
+    {
+      "id": "alpha-when-to-pay",
+      "company": "alpha",
+      "question": "When does a business customer have to settle an invoice?",
+      "expect": { "document": "credit-terms", "line": 3 }
+    },
+    {
+      "id": "alpha-above-limit",
+      "company": "alpha",
+      "question": "Who has to sign off if I want to go above the normal discount?",
+      "expect": { "document": "discounts", "line": 5 }
+    },
+    {
+      "id": "alpha-two-months-unpaid",
+      "company": "alpha",
+      "question": "What happens to an account whose bill has been unpaid for two months?",
+      "expect": { "document": "credit-terms", "line": 6 }
+    },
+    {
+      "id": "alpha-off-topic",
+      "company": "alpha",
+      "question": "What time does the Lahore office open on Fridays?",
+      "expect": "abstain"
+    },
+    {
+      "id": "beta-first-order-discount",
+      "company": "beta",
+      "question": "How much off can I give someone placing their very first order with us?",
+      "expect": { "document": "discounts", "line": 3 }
+    },
+    {
+      "id": "beta-cash-back",
+      "company": "beta",
+      "question": "Can a customer get cash back on their card for a return?",
+      "expect": { "document": "returns", "line": 7 }
+    },
+    {
+      "id": "beta-broken-item",
+      "company": "beta",
+      "question": "We received a broken item. How long do we have to report it?",
+      "expect": { "document": "returns", "line": 5 }
+    },
+    {
+      "id": "beta-clearance",
+      "company": "beta",
+      "question": "Is there any price reduction on clearance stock?",
+      "expect": { "document": "discounts", "line": 7 }
+    },
+    {
+      "id": "beta-late-penalty",
+      "company": "beta",
+      "question": "How much is the penalty when a customer pays late?",
+      "expect": { "document": "credit-terms", "line": 5 }
+    },
+    {
+      "id": "beta-off-topic",
+      "company": "beta",
+      "question": "Can you recommend a good restaurant for a team dinner?",
+      "expect": "abstain"
+    }
+  ],
+  "productLookups": {
+    "about": "Not scored in CI. Compares search by meaning, search by words and both merged (hybrid) on exact lookups, the kind embeddings are said to miss. The sample catalog has no product codes, so these use exact product names typed as a code would be.",
+    "questions": [
+      { "company": "alpha", "question": "BINDER CLIP", "expect": "Binder Clip" },
+      { "company": "alpha", "question": "whiteboard marker", "expect": "Whiteboard Marker" },
+      { "company": "alpha", "question": "Sticky Notes", "expect": "Sticky Notes" }
+    ]
+  }
+}

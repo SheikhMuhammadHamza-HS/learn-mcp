@@ -1,0 +1,99 @@
+# Step 8: measure retrieval on every change, and fail the build when it gets
+# worse (book lesson 19.16). Runs the question set in
+# step-08-semantic-search-pgvector/evals/retrieval.json with the test
+# embedder, against a throwaway Postgres with pgvector inside the job, so no
+# Neon or Cloudflare secret is needed. The test embedder checks the pipeline
+# (company filter, citations, threshold, abstain), not search quality: that
+# is measured with bge-m3 on the learner's machine (npm run eval:retrieval).
+name: step-08 retrieval
+
+on:
+  push:
+    paths:
+      - "step-08-semantic-search-pgvector/**"
+      - ".github/workflows/step-08-retrieval.yml"
+  pull_request:
+    paths:
+      - "step-08-semantic-search-pgvector/**"
+      - ".github/workflows/step-08-retrieval.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  retrieval:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-08-semantic-search-pgvector
+    services:
+      postgres:
+        # The same Postgres and pgvector versions as the Neon branches
+        # (Postgres 18.7, pgvector 0.8.7, printed by npm run eval:retrieval).
+        image: pgvector/pgvector:0.8.7-pg18
+        env:
+          # No password at all: the container is reachable only from this
+          # job and is deleted with it, and a committed password would be a
+          # credential-shaped string in a public repo.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      # Migrations and scripts connect as app_owner, like Neon's owner role:
+      # not a superuser, because a superuser skips row-level security.
+      OWNER_URL: postgresql://app_owner@localhost:5432/stockroom
+      # The eval connects as the Worker's own least-privilege role.
+      CONNECTOR_URL: postgresql://connector@localhost:5432/stockroom
+      EMBEDDINGS: test
+      # Made-up company ids for CI only; both companies share this database.
+      EMBED_ORGS: alpha:ci-alpha-company,beta:ci-beta-company
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-08-semantic-search-pgvector/package-lock.json
+
+      - run: npm ci
+
+      # wrangler types reads secret names from .dev.vars; the example has
+      # only placeholders.
+      - name: Typecheck
+        run: cp .dev.vars.example .dev.vars && npm run typecheck
+
+      - name: Make the database look like Neon
+        run: |
+          psql -v ON_ERROR_STOP=1 -c "create role app_owner login createrole" -c "create database stockroom owner app_owner"
+          # Only a superuser may create the extension here; the migration's
+          # "create extension if not exists" then finds it.
+          psql -v ON_ERROR_STOP=1 -d stockroom -c "create extension vector"
+
+      - name: Migrate
+        run: DATABASE_URL="$OWNER_URL" npm run db:migrate
+
+      # Migration 0005 creates the connector without login on purpose; on
+      # Neon a password is set out of band, here trust auth needs none.
+      - name: Let the connector log in
+        run: psql -v ON_ERROR_STOP=1 -d stockroom -c "alter role connector login"
+
+      - name: Seed both companies with the sample products
+        run: |
+          DATABASE_URL="$OWNER_URL" TARGET_ORG_ID=ci-alpha-company npm run db:seed-company
+          DATABASE_URL="$OWNER_URL" TARGET_ORG_ID=ci-beta-company npm run db:seed-company
+
+      - name: Load and embed the policies (test embedder)
+        run: DATABASE_URL="$OWNER_URL" npm run embed
+
+      # Exits non-zero when found-in-top-three or correct abstentions drops
+      # below evals/retrieval-baseline.json for the test embedder.
+      - name: Measure retrieval
+        run: EVAL_DATABASE_URL="$CONNECTOR_URL" npm run eval:retrieval
