@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { expect } from "vitest";
 import { forTenant, lookupTenantRoute } from "../../src/db";
+import { TEST_MODEL, testEmbedder, toVectorLiteral } from "../../src/embeddings";
 import type { TenantContext } from "../../src/tenant";
 import { callTool, connectAsCompany, createSecondTestAccount, type TestAccount } from "../helpers";
 import { DEDICATED_BINDING, type DedicatedFixture } from "./fixture";
@@ -82,13 +83,40 @@ async function createDedicatedCompany(orgId: string): Promise<TestAccount> {
   return connectAsCompany(founder, orgId);
 }
 
-const BUSINESS_TABLES_CHILD_FIRST = ["order_items", "orders", "products", "categories", "customers"];
+const BUSINESS_TABLES_CHILD_FIRST = ["policy_passages", "policy_documents", "order_items", "orders", "products", "categories", "customers"];
 
 export async function clearBusinessRows(ctx: TenantContext): Promise<void> {
   await forTenant(ctx, async (client) => {
     for (const table of BUSINESS_TABLES_CHILD_FIRST) {
       await client.query(`delete from ${table} where org_id = $1`, [ctx.orgId]);
     }
+  });
+}
+
+/** The policy rule each company gets: the same meaning, different limits, so a leak would rank first. */
+export const A_POLICY_RULE = "Alpha-A discount rule: a new customer may get up to 15 percent discount on the first order.";
+export const B_POLICY_RULE = "Zephyr-B discount rule: a new customer may get up to 10 percent discount on the first order.";
+export const A_PRODUCT_DESCRIPTION = "Alpha-A cold storage box for keeping vaccines cool.";
+export const B_PRODUCT_DESCRIPTION = "Zephyr-B freezer box for keeping vaccines cold.";
+
+/** One policy document with one rule, and a description with its embedding for one product, made with the test embedder. */
+async function seedSearchRows(ctx: TenantContext, productId: number, rule: string, description: string): Promise<void> {
+  const [ruleVector, descriptionVector] = await testEmbedder().embed([rule, description]);
+  await forTenant(ctx, async (client) => {
+    await client.query(
+      "insert into policy_documents (org_id, document_id, title, updated_by) values ($1, 'discounts', 'Discounts', 'test')",
+      [ctx.orgId],
+    );
+    await client.query(
+      `insert into policy_passages (org_id, document_id, line, content, embedding, embedding_model)
+       values ($1, 'discounts', 3, $2, $3::vector, $4)`,
+      [ctx.orgId, rule, toVectorLiteral(ruleVector), TEST_MODEL],
+    );
+    await client.query(
+      `update products set description = $3, description_embedding = $4::vector, description_embedding_model = $5
+       where org_id = $1 and product_id = $2`,
+      [ctx.orgId, productId, description, toVectorLiteral(descriptionVector), TEST_MODEL],
+    );
   });
 }
 
@@ -104,6 +132,7 @@ async function seedCompanyA(a: TestAccount, ctxA: TenantContext): Promise<number
       [a.orgId, `alpha-${crypto.randomUUID()}@example.com`],
     );
   });
+  await seedSearchRows(ctxA, 1, A_POLICY_RULE, A_PRODUCT_DESCRIPTION);
   const created = await callTool("create_order", { customerId: 1, orderDate: "2026-06-15", items: [{ productId: 1, quantity: 2 }] }, a.token);
   expect(created.isError).toBeFalsy();
   return (created.structuredContent as { orderId: number }).orderId;
@@ -134,6 +163,7 @@ async function seedCompanyB(ctxB: TenantContext): Promise<void> {
       );
     }
   });
+  await seedSearchRows(ctxB, B_PRODUCT_ID, B_POLICY_RULE, B_PRODUCT_DESCRIPTION);
 }
 
 /**

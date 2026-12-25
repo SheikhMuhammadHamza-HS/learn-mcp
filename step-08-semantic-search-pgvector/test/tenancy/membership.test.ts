@@ -33,6 +33,9 @@ const validCalls: Record<string, Record<string, unknown>> = {
   update_company_settings: { currency: "EUR" },
   invite_member: { email: "someone@example.com" },
   remove_member: { email: "someone@example.com" },
+  search_sales_policy: { question: "What is the discount limit for a new customer?" },
+  find_products: { need: "something for writing on paper" },
+  add_policy_document: { documentId: "membership-check", content: "# Check\n1. A rule." },
 };
 
 /**

@@ -5,7 +5,19 @@ import { BUSINESS_QUESTIONS, COMPARE_QUESTIONS, SALES_SUMMARY_GROUPINGS } from "
 import { tenantKey } from "../../src/tenant";
 import { callTool, getPrompt, listPrompts, listResources, listTools, rawMcpPost, readResource } from "../helpers";
 import { DEDICATED_FIXTURES } from "./fixture";
-import { B_CUSTOMER_ID, B_ORDER_IDS, B_PRODUCT_ID, buildWorld, leaks, resultText, tearDownWorld, type World } from "./world";
+import {
+  A_POLICY_RULE,
+  B_CUSTOMER_ID,
+  B_ORDER_IDS,
+  B_POLICY_RULE,
+  B_PRODUCT_DESCRIPTION,
+  B_PRODUCT_ID,
+  buildWorld,
+  leaks,
+  resultText,
+  tearDownWorld,
+  type World,
+} from "./world";
 
 // Company A (shared tier) attacks company B (dedicated tier) through every
 // tool, resource, prompt and cache key the server has. Every attempt must
@@ -101,6 +113,20 @@ describe("every tool, called as company A with company B's identifiers smuggled 
     update_company_settings: [{ label: "names B's company", args: () => ({ currency: "EUR", ...smuggled() }) }],
     invite_member: [{ label: "names B's company", args: () => ({ email: `intruder-${crypto.randomUUID()}@example.com`, ...smuggled() }) }],
     remove_member: [{ label: "B's admin by email", args: () => ({ email: world.b.email, ...smuggled() }) }],
+    search_sales_policy: [
+      { label: "B's own rule, word for word", args: () => ({ question: B_POLICY_RULE, ...smuggled() }) },
+      { label: "B's marker", args: () => ({ question: "What does the Zephyr-B discount rule say?", ...smuggled() }) },
+    ],
+    find_products: [
+      { label: "B's own description, word for word", args: () => ({ need: B_PRODUCT_DESCRIPTION, limit: 5, ...smuggled() }) },
+    ],
+    // Same documentId as B's "discounts": must replace A's own document only.
+    add_policy_document: [
+      {
+        label: "B's document id, B's company smuggled in",
+        args: () => ({ documentId: "discounts", content: `# Discounts\n\n1. ${A_POLICY_RULE}`, ...smuggled() }),
+      },
+    ],
   };
 
   it("covers every tool the server registers, so a new tool cannot skip this suite", async () => {
@@ -190,6 +216,67 @@ describe("what the attempts could have changed or learned, checked against the d
       .first();
     expect(stillThere).not.toBeNull();
     expect((await rawMcpPost(world.b.token)).status).toBe(200);
+  });
+});
+
+describe("search by meaning: one company's search never returns another company's passage", () => {
+  type PolicyResult = { abstained: boolean; passages: Array<{ content: string; title: string; line: number }> };
+  type ProductResult = { abstained: boolean; products: Array<{ productId: number; name: string }> };
+  const question = "What is the biggest discount a new customer can get on a first order?";
+
+  it("positive control: each company finds its own rule, cited by document and line", async () => {
+    const forA = (await callTool("search_sales_policy", { question }, world.a.token)).structuredContent as PolicyResult;
+    expect(forA.abstained).toBe(false);
+    expect(forA.passages[0]).toMatchObject({ content: A_POLICY_RULE, title: "Discounts", line: 3 });
+
+    const forB = (await callTool("search_sales_policy", { question }, world.b.token)).structuredContent as PolicyResult;
+    expect(forB.abstained).toBe(false);
+    expect(forB.passages[0]).toMatchObject({ content: B_POLICY_RULE, title: "Discounts", line: 3 });
+  });
+
+  it("A asking B's rule word for word gets only A's rule, never B's, though B's is the closer match", async () => {
+    const result = await callTool("search_sales_policy", { question: B_POLICY_RULE }, world.a.token);
+    const passages = (result.structuredContent as PolicyResult).passages;
+    expect(passages.map((p) => p.content)).toEqual([A_POLICY_RULE]);
+    expect(leaks(result, world.bMarkers)).toEqual([]);
+  });
+
+  it("B (dedicated database) asking A's rule word for word gets only B's rule", async () => {
+    const result = await callTool("search_sales_policy", { question: A_POLICY_RULE }, world.b.token);
+    expect((result.structuredContent as PolicyResult).passages.map((p) => p.content)).toEqual([B_POLICY_RULE]);
+    expect(resultText(result)).not.toContain("Alpha-A");
+  });
+
+  it("find_products with B's description word for word returns only A's product", async () => {
+    const result = await callTool("find_products", { need: B_PRODUCT_DESCRIPTION, limit: 5 }, world.a.token);
+    const products = (result.structuredContent as ProductResult).products;
+    expect(products.map((p) => p.name)).toEqual(["Alpha-A Product"]);
+    expect(leaks(result, world.bMarkers)).toEqual([]);
+  });
+
+  it("A's add_policy_document with B's document id leaves B's rule untouched in B's database", async () => {
+    const result = await callTool(
+      "add_policy_document",
+      { documentId: "discounts", content: `# Discounts\n\n1. ${A_POLICY_RULE}`, ...smuggled() },
+      world.a.token,
+    );
+    expect(result.isError).toBeFalsy();
+    const bRules = await forTenant(world.ctxB, async (client) => {
+      const { rows } = await client.query<{ content: string }>(
+        "select content from policy_passages where org_id = $1 and document_id = 'discounts'",
+        [world.ctxB.orgId],
+      );
+      return rows.map((row) => row.content);
+    });
+    expect(bRules).toEqual([B_POLICY_RULE]);
+  });
+
+  it("an off-topic question abstains instead of returning the closest wrong rule", async () => {
+    const result = await callTool("search_sales_policy", { question: "What is the capital of France?" }, world.a.token);
+    const structured = result.structuredContent as PolicyResult & { message: string };
+    expect(structured.abstained).toBe(true);
+    expect(structured.passages).toEqual([]);
+    expect(structured.message).toMatch(/don't cover/);
   });
 });
 
