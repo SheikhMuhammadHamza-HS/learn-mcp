@@ -50,7 +50,7 @@ step-09-generative-ui-mcp-apps/
 - **Bundler:** Vite, `@vitejs/plugin-react` aur `vite-plugin-singlefile` ke saath (ext-apps ka apna recommended tareeqa). Har widget ek akeli self-contained HTML file banta hai, jis mein React, ext-apps aur CSS sab andar hote hain. Is liye iframe ki CSP mein kisi domain ki ijazat nahi deni padti.
 - **Worker tak HTML kaise pahunche:** Worker ke paas file system nahi hota. `build-widgets.ts` teeno HTML files ko `bundles.generated.ts` mein strings ki tarah likh deta hai. Ye TS module Wrangler, `tsc` aur Vitest teeno mein baghair kisi extra rule ke chalta hai.
   - Doosra raasta: Wrangler ka `Text` module rule laga kar `.html` seedha import karna. Generated module behtar hai, kyun ke Vitest aur `tsc` mein extra setup nahi lagta.
-- **Chart:** koi chart library nahi. Haath se likha chhota SVG bar chart, taake dependencies kam rahein aur har line padhi ja sake.
+- **Chart:** koi chart library nahi. Banate waqt SVG ki jagah CSS bars ki ek list li gayi (prompt 5): har figure asal text hai, jo screen reader padh leta hai, aur dependencies phir bhi kam rehti hain.
 - **Resource URIs mein version:** jaise `ui://stockroom/orders-table-v1.html`. Hosts widgets ko zor se cache karte hain, is liye badalne par `v2` kar denge.
 - **Scripts:**
 

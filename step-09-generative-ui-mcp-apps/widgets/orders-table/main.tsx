@@ -4,7 +4,8 @@ import type { App } from "@modelcontextprotocol/ext-apps";
 import { useWidget } from "@shared/connect";
 import "@shared/styles.css";
 import "./orders-table.css";
-import { errorText, parseOrdersPage, pickFilters, type Order, type OrderFilters } from "./orders";
+import { errorText } from "@shared/results";
+import { parseOrdersPage, pickFilters, type Order, type OrderFilters } from "./orders";
 
 type Status = { kind: "waiting" } | { kind: "ready" } | { kind: "error"; message: string };
 
@@ -29,7 +30,7 @@ function OrdersTable() {
     // Every new list_orders result replaces the table, not adds to it.
     app.addEventListener("toolresult", (result) => {
       if (result.isError) {
-        setStatus({ kind: "error", message: errorText(result) });
+        setStatus({ kind: "error", message: errorText(result, "The orders could not be loaded.") });
         return;
       }
       const page = parseOrdersPage(result.structuredContent);
@@ -56,7 +57,7 @@ function OrdersTable() {
       });
       const page = result.isError ? undefined : parseOrdersPage(result.structuredContent);
       if (!page) {
-        setStatus({ kind: "error", message: result.isError ? errorText(result) : "The next page could not be read." });
+        setStatus({ kind: "error", message: result.isError ? errorText(result, "The next page could not be loaded.") : "The next page could not be read." });
         return;
       }
       setOrders((current) => [...current, ...page.orders].slice(0, MAX_ROWS));

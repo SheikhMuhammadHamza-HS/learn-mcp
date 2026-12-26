@@ -55,8 +55,3 @@ export function pickFilters(args: Record<string, unknown> | undefined): OrderFil
   return filters;
 }
 
-/** The text of a failed tool result, for the error line. */
-export function errorText(result: { content?: Array<{ type: string; text?: string }> }): string {
-  const text = result.content?.find((part) => part.type === "text")?.text;
-  return text && text.length > 0 ? text : "The orders could not be loaded.";
-}

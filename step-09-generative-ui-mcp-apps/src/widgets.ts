@@ -9,10 +9,14 @@ import { WIDGET_BUNDLES, type WidgetName } from "./widgets/bundles.generated";
  */
 export const WIDGET_URIS = {
   "orders-table": "ui://stockroom/orders-table-v1.html",
-} as const satisfies Partial<Record<WidgetName, string>>;
+  "sales-chart": "ui://stockroom/sales-chart-v1.html",
+  "order-form": "ui://stockroom/order-form-v1.html",
+} as const satisfies Record<WidgetName, string>;
 
 const WIDGET_TITLES: Record<keyof typeof WIDGET_URIS, string> = {
   "orders-table": "Orders table",
+  "sales-chart": "Sales chart",
+  "order-form": "Order form",
 };
 
 /**

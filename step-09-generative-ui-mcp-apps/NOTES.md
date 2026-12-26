@@ -130,6 +130,80 @@ The one failure is `test/db/migrate-all.test.ts`, whose 5 tests were skipped: Ne
 
 So the full `npm test` has still not passed in one run. Every test has passed in at least one run.
 
+## Widgets (prompts 2 to 5)
+
+The plan is in `plan.md` (prompt 2), including two additions: the OrderForm's submit button is disabled after a click until the result or an error shows, and the form says so when `open_order_form`'s lists are cut at their limit.
+
+### Prompt 3: the widget build
+
+**What was built**
+
+- `widgets/vite.config.ts`: Vite with the React plugin and `vite-plugin-singlefile`, so each widget builds to one self-contained HTML file (React, the ext-apps runtime and CSS inlined, nothing loaded from a CDN).
+- `widgets/tsconfig.json`: the browser's own tsconfig (DOM, React JSX), apart from the Worker's.
+- `scripts/build-widgets.ts`: builds every `widgets/<name>/` that has an `index.html`, fails if a page still loads an outside file or is over 1 MiB, and writes all pages as strings into `src/widgets/bundles.generated.ts`. A Worker has no file system, so it gets the pages as a module.
+- `npm run build:widgets` is new, and `dev`, `deploy`, `typecheck` and `test` run it first. `widgets/dist/` and the generated file are git-ignored.
+- New packages, pinned: `@modelcontextprotocol/ext-apps` 2.2.0, `react` and `react-dom` 19.3.1, `vite` 8.4.2 (the version Vitest already uses), `@vitejs/plugin-react` 6.4.0, `vite-plugin-singlefile` 2.3.4, and the React types.
+
+**Results:** `npm run build:widgets` and `npm run typecheck` (Worker and widgets) pass.
+
+### Prompt 4: the OrdersTable widget
+
+**What was built**
+
+- `widgets/orders-table/`: a table of order, date, customer and total, with "Load more" for the next page and clear loading, empty and error states. It checks the shape of each result before showing it.
+- `widgets/shared/`: `useWidget` (standard `useApp` and `useHostStyles`, plus the host's safe-area insets) and `styles.css` (the host's colour, font and radius variables, a transparent background, light and dark).
+- `src/widgets.ts`: registers `ui://stockroom/orders-table-v1.html` with `registerAppResource` and the MCP Apps mime type. The page holds no data, so it is the same for every company.
+- `list_orders` is now registered with `registerAppTool`, and its `_meta.ui.resourceUri` points at the table. Its text summary and `structuredContent` are unchanged, for hosts without widgets.
+- "Load more" calls `list_orders` through the host with `app.callServerTool`, using the same filters and the next cursor. The call carries the user's own token, so the server checks the company again.
+- Payload: at most 50 orders of 4 short fields per page, far under the skill's 130 KB budget. The widget holds at most 500 rows, then asks the user to narrow the dates in chat.
+- Only the standard ext-apps APIs are used: no `window.openai` and no Claude-only keys.
+
+**Results**
+
+- `test/widgets.test.ts`: 4 of 4 pass (the resource is listed with the right mime type, the page is self-contained and the same for two companies, `list_orders` links to it, and the text fallback still comes back).
+- `test/tenancy/isolation.test.ts`: 64 of 64 pass, after the change below. `test/tenancy-matrix.test.ts` passes.
+- The widget is 457 KiB, about 128 KiB gzipped.
+
+**Why an isolation test changed:** the test "lists no resources and no prompts for company A" expected an empty resource list. Step 9 adds the widget pages as resources on purpose, so it failed. It now expects company A to see exactly the widget pages and no prompts. The widget pages hold no company data, and `test/widgets.test.ts` checks that two companies get the same HTML. The tests that guessed `ui://` and other URIs to read another company's data are unchanged and still have to fail.
+
+**Not checked yet**
+
+- The table has not been seen rendering in Claude or ChatGPT: the server is not deployed (prompt 7).
+- Theming, "Load more" and the error states have not been tried in a real host.
+- The full `npm test` was not run after these changes.
+
+### Prompt 5: the SalesChart and the OrderForm
+
+**What was built**
+
+- `widgets/sales-chart/`: `get_sales_summary`'s totals as labelled bars (month, product or customer), with buttons that switch the grouping. Each switch calls `get_sales_summary` back through the host with the same date range. When the month list was cut at 25, it says so.
+- `open_order_form` (new tool, read-only): returns the caller's own customers and products by name, at most 200 of each, with `customersCapped` and `productsCapped`. It writes nothing.
+- `widgets/order-form/`: pick a customer, a date and products with quantities, then **Create order** calls `create_order` back through the host with `app.callServerTool`.
+  - The button is disabled on click and shows "Creating order…". After a success it stays locked and the form shows the new order number and total, so one click cannot make two orders. Only an error unlocks it, with the server's message and "Nothing was created".
+  - When a list was cut at 200, the form says "Showing the first 200 customers (or products). Ask in chat to find others."
+  - After a success the widget tells the model with `updateModelContext`, without posting a chat message. A host that does not support it just refuses; the order is made either way.
+- `get_sales_summary` and `open_order_form` are linked to their widgets with `registerAppTool`. Their descriptions say which screen they show, and when to use `open_order_form` instead of `create_order`.
+
+**How a widget calls a tool back through the host:** the widget's iframe has no network access of its own. It calls `app.callServerTool({ name, arguments })`, the host sends that call to `/mcp` with the user's own token, and the server resolves the company and role again, exactly as for a call from the model. The widget never names a company: it only sends the tool's normal arguments.
+
+**One change from `plan.md`:** the chart is a list of labelled CSS bars, not a hand-drawn SVG. Every figure is real text, which a screen reader reads, and it needs no chart library either.
+
+**Results**
+
+- `npm run build:widgets` builds 3 widgets (each about 457 to 459 KiB, about 128 KiB gzipped). `npm run typecheck` passes.
+- `test/widgets.test.ts`: 5 of 5 pass (all three resources listed with the right mime type, all self-contained and the same for two companies, each tool linked to its widget, `create_order` has no widget of its own, and every linked tool still returns text and structured data).
+- **Cross-tenant test for `open_order_form`** in `test/tenancy/isolation.test.ts`: A (shared database), with B's ids smuggled in, sees only its own one customer and one product and nothing of B's; B (dedicated database) sees its own and nothing of A's. `open_order_form` is also in the "every tool" attempt list.
+- `test/tenancy/membership.test.ts` lists every tool for its removal check, so `open_order_form` was added there too. It failed until then, as it should.
+- `test/tenancy/`: isolation, membership and rls all pass after that (99 tests in the run with `widgets.test.ts`, and the membership file 12 of 12 on its own after the fix).
+
+**Not checked yet**
+
+- None of the three widgets has been seen in Claude or ChatGPT: the server is not deployed (prompt 7).
+- Clicking through the form (the lock, the error unlock, the capped notes) and the chart's grouping buttons have not been tried in a real host. A company with more than 200 customers or products was not tested.
+- Whether each host supports `updateModelContext` is not known yet.
+- The Worker now carries three widgets of about 458 KiB each. Its deployed size has not been checked.
+- The full `npm test` was not run after these changes.
+
 ## Reflection
 
 - **What I learned:**

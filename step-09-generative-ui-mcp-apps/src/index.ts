@@ -39,6 +39,7 @@ import {
   formatDesignComparison,
   formatQuestionResult,
   getSalesSummary,
+  listOrderFormOptions,
   listOrders,
   OrderValidationError,
   runBusinessQuestion,
@@ -476,17 +477,20 @@ function createServer(caller: TenantContext | undefined) {
     },
   );
 
-  server.registerTool(
+  registerAppTool(
+    server,
     "get_sales_summary",
     {
       title: "Get a sales summary",
       description:
         "Summarize your own company's sales grouped by month, product or " +
-        "customer, with an optional date range. Like " +
+        "customer, with an optional date range. Shows the totals as a bar " +
+        "chart in the chat, with buttons to switch the grouping. Like " +
         "answer_business_question's monthly_revenue/top_products/" +
         "top_customers, but lets you narrow to a date range -- call this " +
         "instead of answer_business_question when the request names a " +
         "period ('last quarter', 'in 2026-06') rather than 'all time'.",
+      _meta: { ui: { resourceUri: WIDGET_URIS["sales-chart"] } },
       inputSchema: z.object({
         groupBy: z.enum(SALES_SUMMARY_GROUPINGS).describe("How to group the summary."),
         dateFrom: calendarDateSchema.optional().describe("Only orders on or after this date (YYYY-MM-DD)."),
@@ -603,6 +607,56 @@ function createServer(caller: TenantContext | undefined) {
         ],
         structuredContent: result,
       };
+    },
+  );
+
+  // The order form: this tool only reads the choices (the caller's own
+  // customers and products) and shows the form. The order itself is still
+  // made by create_order, which the form calls back through the host when
+  // the user clicks Create order, so every check create_order has applies.
+  const ORDER_FORM_CAP = 200;
+
+  registerAppTool(
+    server,
+    "open_order_form",
+    {
+      title: "Open the order form",
+      description:
+        "Open an interactive order form in the chat for your own company: " +
+        "the user picks a customer, products and quantities, then clicks " +
+        "Create order, and the form calls create_order itself. Call this " +
+        "when the user wants to enter or place an order and has not given " +
+        "every customer id, product id and quantity; call create_order " +
+        "directly when they have. Nothing is written until the user submits.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        customers: z
+          .array(z.object({ customerId: z.number().int(), name: z.string(), email: z.string() }))
+          .describe(`Your company's customers by name, at most ${ORDER_FORM_CAP}.`),
+        products: z
+          .array(z.object({ productId: z.number().int(), name: z.string(), price: z.string() }))
+          .describe(`Your company's products by name with their current price, at most ${ORDER_FORM_CAP}.`),
+        customersCapped: z.boolean().describe(`True when there are more than ${ORDER_FORM_CAP} customers and the list was cut.`),
+        productsCapped: z.boolean().describe(`True when there are more than ${ORDER_FORM_CAP} products and the list was cut.`),
+      }),
+      annotations: {
+        title: "Open the order form",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: WIDGET_URIS["order-form"] } },
+    },
+    async () => {
+      if (!caller) return noCallerError();
+      const options = await forTenant(caller, (client) => listOrderFormOptions(client, caller.orgId, ORDER_FORM_CAP));
+      const cut = [options.customersCapped && "customers", options.productsCapped && "products"].filter(Boolean);
+      const text =
+        `Opened the order form with ${options.customers.length} customer(s) and ${options.products.length} product(s).` +
+        (cut.length ? ` Only the first ${ORDER_FORM_CAP} ${cut.join(" and ")} are listed.` : "") +
+        " Nothing is created until the user submits it.";
+      return { content: [{ type: "text", text }], structuredContent: options };
     },
   );
 

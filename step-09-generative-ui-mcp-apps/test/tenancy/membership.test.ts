@@ -28,6 +28,7 @@ const validCalls: Record<string, Record<string, unknown>> = {
   list_orders: {},
   get_sales_summary: { groupBy: SALES_SUMMARY_GROUPINGS[0] },
   create_order: { customerId: 1, orderDate: "2026-06-15", items: [{ productId: 1, quantity: 1 }] },
+  open_order_form: {},
   list_my_companies: {},
   get_company_settings: {},
   update_company_settings: { currency: "EUR" },

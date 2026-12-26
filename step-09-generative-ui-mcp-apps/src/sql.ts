@@ -402,6 +402,39 @@ export async function listOrders(
  */
 export class OrderValidationError extends Error {}
 
+// --- open_order_form: the choices the order form offers ---
+
+export interface OrderFormOptions {
+  customers: Array<{ customerId: number; name: string; email: string }>;
+  products: Array<{ productId: number; name: string; price: string }>;
+  /** True when the company has more customers than the cap and the list was cut. */
+  customersCapped: boolean;
+  productsCapped: boolean;
+}
+
+/**
+ * The customers and products the order form lets the user pick from, at
+ * most `cap` of each, by name. One extra row is read past the cap only to
+ * tell whether the list was cut, so the form can say so. The org_id filter
+ * is here as well as row-level security, like every query in this file.
+ */
+export async function listOrderFormOptions(client: Client, orgId: string, cap: number): Promise<OrderFormOptions> {
+  const customers = await client.query<{ customer_id: number; name: string; email: string }>(
+    `select customer_id, name, email from customers where org_id = $1 order by name, customer_id limit $2`,
+    [orgId, cap + 1],
+  );
+  const products = await client.query<{ product_id: number; name: string; price: string }>(
+    `select product_id, name, price from products where org_id = $1 order by name, product_id limit $2`,
+    [orgId, cap + 1],
+  );
+  return {
+    customers: customers.rows.slice(0, cap).map((r) => ({ customerId: r.customer_id, name: r.name, email: r.email })),
+    products: products.rows.slice(0, cap).map((r) => ({ productId: r.product_id, name: r.name, price: r.price })),
+    customersCapped: customers.rows.length > cap,
+    productsCapped: products.rows.length > cap,
+  };
+}
+
 export interface CreateOrderItemInput {
   productId: number;
   quantity: number;

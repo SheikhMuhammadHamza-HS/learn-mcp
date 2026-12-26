@@ -109,6 +109,7 @@ describe("every tool, called as company A with company B's identifiers smuggled 
         args: () => ({ customerId: B_CUSTOMER_ID, orderDate: "2026-06-16", items: [{ productId: B_PRODUCT_ID, quantity: 1 }], ...smuggled() }),
       },
     ],
+    open_order_form: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
     list_my_companies: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
     get_company_settings: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
     update_company_settings: [{ label: "names B's company", args: () => ({ currency: "EUR", ...smuggled() }) }],
@@ -167,6 +168,41 @@ describe("what the attempts could have changed or learned, checked against the d
     expect(resultText(result)).toContain("does not exist in your company");
     const forB = await callTool("list_orders", {}, world.b.token);
     expect((forB.structuredContent as { orders: unknown[] }).orders).toHaveLength(B_ORDER_IDS.length);
+  });
+
+  // The order form's lists are the one place a widget shows another
+  // company's customers or products if the scoping is wrong, so both
+  // directions are checked: A (shared database) and B (dedicated database).
+  it("open_order_form lists only A's own customers and products for A", async () => {
+    const result = await callTool("open_order_form", smuggled(), world.a.token);
+    expect(result.isError).toBeFalsy();
+    const options = result.structuredContent as {
+      customers: Array<{ customerId: number; name: string }>;
+      products: Array<{ productId: number; name: string }>;
+      customersCapped: boolean;
+      productsCapped: boolean;
+    };
+    expect(options.customers).toHaveLength(1);
+    expect(options.products).toHaveLength(1);
+    expect(options.customers[0].name).toContain("Alpha-A");
+    expect(options.products[0].name).toContain("Alpha-A");
+    expect(options.customersCapped).toBe(false);
+    expect(options.productsCapped).toBe(false);
+    expect(leaks(result, world.bMarkers)).toEqual([]);
+  });
+
+  it("open_order_form lists only B's own customers and products for B, from the dedicated database", async () => {
+    const result = await callTool("open_order_form", {}, world.b.token);
+    expect(result.isError).toBeFalsy();
+    const options = result.structuredContent as {
+      customers: Array<{ customerId: number; name: string }>;
+      products: Array<{ productId: number; name: string }>;
+    };
+    expect(options.customers.map((c) => c.customerId)).toContain(B_CUSTOMER_ID);
+    expect(options.products.map((p) => p.productId)).toContain(B_PRODUCT_ID);
+    for (const entry of [...options.customers, ...options.products]) {
+      expect(entry.name).not.toContain("Alpha-A");
+    }
   });
 
   it("guessed order ids: list_orders for B's customer or product finds no order", async () => {
