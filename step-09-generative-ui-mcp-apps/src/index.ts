@@ -5,7 +5,9 @@ import {
   type CallToolResult,
   type McpRequestContext,
 } from "@modelcontextprotocol/server";
+import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { requireMcpAuth } from "@better-auth/mcp";
+import { WIDGET_URIS, registerWidgets } from "./widgets";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { auth } from "./auth";
@@ -390,16 +392,25 @@ function createServer(caller: TenantContext | undefined) {
     },
   );
 
-  server.registerTool(
+  registerWidgets(server);
+
+  // registerAppTool is server.registerTool plus the MCP Apps link: _meta.ui
+  // names the widget the host shows with this tool's result. A host without
+  // MCP Apps ignores it and shows the text summary below instead.
+  registerAppTool(
+    server,
     "list_orders",
     {
       title: "List orders",
       description:
         "List your own company's orders, newest first, with optional " +
         "filters (a date range, one customer, one product) and cursor " +
-        "pagination. Call this for 'show me the orders' or 'what did " +
-        "customer X buy' instead of guessing from answer_business_question, " +
-        "which only returns fixed summaries, never a row-level order list.",
+        "pagination. Shows the orders as an interactive table in the chat, " +
+        "with a 'Load more' button for the next page. Call this for 'show " +
+        "me the orders' or 'what did customer X buy' instead of guessing " +
+        "from answer_business_question, which only returns fixed summaries, " +
+        "never a row-level order list.",
+      _meta: { ui: { resourceUri: WIDGET_URIS["orders-table"] } },
       inputSchema: z.object({
         dateFrom: z
           .string()

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { forTenant } from "../../src/db";
 import { BUSINESS_QUESTIONS, COMPARE_QUESTIONS, SALES_SUMMARY_GROUPINGS } from "../../src/sql";
 import { tenantKey } from "../../src/tenant";
+import { WIDGET_URIS } from "../../src/widgets";
 import { callTool, getPrompt, listPrompts, listResources, listTools, rawMcpPost, readResource } from "../helpers";
 import { DEDICATED_FIXTURES } from "./fixture";
 import {
@@ -331,9 +332,13 @@ describe("resources and prompts: none exist to guess at, and guesses fail", () =
     "file:///etc/passwd",
   ];
 
-  it("lists no resources and no prompts for company A", async () => {
+  // From step 9 the only resources are the widget pages (src/widgets.ts).
+  // They hold no data and are the same for every company (test/widgets.test.ts
+  // checks that), so they are the one thing company A may see listed.
+  it("lists only the data-free widget pages and no prompts for company A", async () => {
     const resources = await listResources(world.a.token).catch(() => ({ resources: [] }));
-    expect(resources.resources).toEqual([]);
+    const listed = resources.resources.map((r) => r.uri).sort();
+    expect(listed).toEqual(Object.values(WIDGET_URIS).sort());
     const prompts = await listPrompts(world.a.token).catch(() => ({ prompts: [] }));
     expect(prompts.prompts).toEqual([]);
   });

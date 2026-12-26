@@ -8,7 +8,7 @@
     "module": "esnext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
-    "types": ["node"],
+    "types": ["node", "vite/client"],
     "paths": { "@shared/*": ["./shared/*"] },
     "isolatedModules": true,
     "allowImportingTsExtensions": true,
