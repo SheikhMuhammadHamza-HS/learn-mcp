@@ -1,4 +1,4 @@
-Live mcp URL: not deployed yet (will be https://learn-mcp-step-09.hamza-mcp.workers.dev/mcp)
+Live mcp URL: https://learn-mcp-step-09.hamza-mcp.workers.dev/mcp
 
 
 ### Step 09 notes: generative UI with MCP Apps
@@ -235,8 +235,104 @@ The last row is a control: a question with no matching screen should get a text 
 
 **Not checked yet:** whether Claude and ChatGPT really pick these tools for these prompts. That needs the deployed server (prompt 7). The table above is what the descriptions aim for, not a result.
 
+## Deploy (prompt 7)
+
+**Deployed** on 2026-12-26 as `learn-mcp-step-09`, version `13fc5617-edfc-49c6-804b-9f7186474e58`. `BETTER_AUTH_SECRET` was already set (`wrangler secret list` shows it). `npm run deploy` built the three widgets first.
+
+- Upload: 6,431 KiB, 1,236 KiB gzipped, startup 255 ms. The three widgets are most of it.
+- Bindings: KV `SETTINGS`, D1 `learn-mcp-step-09-auth`, `HYPERDRIVE` and `HYPERDRIVE_ENTERPRISE`, `AI`.
+- Checked after the deploy, from the command line: `POST /mcp` with no token returns 401 with a `WWW-Authenticate` header pointing at `/.well-known/oauth-protected-resource/mcp`, which returns 200 and names `/api/auth` as the authorization server, and its metadata returns 200. Nothing was checked with a real sign-in yet.
+- Wrangler warned that `workers_dev` and `preview_urls` are on by default because they are not set in `wrangler.jsonc`. Left as it is, the same as earlier steps.
+
+### Setting up the test companies by hand (after the deploy)
+
+The new Worker has its own D1, so the step-08 companies do not exist here and each user must sign up again. Steps:
+
+1. In Claude, add the connector `https://learn-mcp-step-09.hamza-mcp.workers.dev/mcp` and sign up as the Alpha user. In ChatGPT (Plugins), add the same URL and sign up as the Beta user. Each sign-up makes its own company.
+2. Read the two new company ids from the remote D1:
+   `npx wrangler d1 execute learn-mcp-step-09-auth --remote --command "select id, name from organization"`
+3. In the Neon console, on the **shared** project's `step-09` branch, add Beta's row:
+   `insert into tenants (org_id, tier, database_binding) values ('<beta-id>', 'dedicated', 'HYPERDRIVE_ENTERPRISE');`
+   Alpha needs no row: no row means shared.
+4. Copy the sample data into each company with `npm run db:seed-company`:
+   - Alpha: `TARGET_ORG_ID=<alpha-id>`, with `.env.migrate`'s `DATABASE_URL` (shared).
+   - Beta: `TARGET_ORG_ID=<beta-id>`, with `DATABASE_URL` set in the shell, for that run only, to the **enterprise** owner string. The script reads only `DATABASE_URL`, so without this Beta's data lands in the shared database, where Beta's tools never look.
+5. In `.env.embed`, set `EMBED_ORGS=alpha:<alpha-id>,beta:<beta-id>`, then run `npm run embed`. It finds Beta's database through the `tenants` row from step 3, so step 3 comes first.
+6. In each client, start a new chat (or disconnect and connect again) so the new tools and widgets are picked up.
+
+### Test checklist: Claude (web and Desktop) and ChatGPT
+
+Mark each one ✅ or ❌ per client. Save `claude.png` and `chatgpt.png` in this folder.
+
+| # | Area | What to do | Pass if |
+| --- | --- | --- | --- |
+| 1 | Rendering | "Show me our orders from last month." | The orders table renders inline, not as raw JSON or HTML source |
+| 2 | Rendering | "Chart our revenue by month for this year." | The bar chart renders, with labels and amounts as text |
+| 3 | Rendering | "I want to place a new order." | The order form renders with your own customers and products |
+| 4 | Rendering | "What is our average order value?" | A text answer, no widget |
+| 5 | Rendering | Look at each widget's height | No inner scrollbar and nothing cut off at the bottom |
+| 6 | Theming | Switch the client between light and dark, then open a widget again | Text and lines follow the theme; the background stays transparent |
+| 7 | Theming | Look at the fonts | The widget uses the client's font, or a plain system font, never a serif default |
+| 8 | Callbacks | Table: click **Load more** | More rows are added below; the model does not re-call the tool |
+| 9 | Callbacks | Chart: click **By product**, then **By customer** | The bars change, for the same date range |
+| 10 | Callbacks | Form: pick a customer and a product, click **Create order** | The button shows "Creating order…", then the order number and total appear, and the form stays locked |
+| 11 | Callbacks | After 10, ask "What was the total of that order?" | The model knows it (only if the client supports `updateModelContext`; otherwise note ❌, not a failure) |
+| 12 | Callbacks | After 10, ask "Show my orders" | The new order is in the table |
+| 13 | Errors | Form: set the quantity to 0 or 1001 | **Create order** stays disabled |
+| 14 | Errors | Form: set the date to an impossible one, if the date box lets you | The server's error shows, "Nothing was created", and the button unlocks |
+| 15 | Errors | Chart for a period with no sales, e.g. "Chart revenue by month for 2040" | "No sales in this range." |
+| 16 | Errors | Open the table, then disconnect the connector or let the sign-in expire, then click **Load more** | A clear error in the widget, no blank box |
+| 17 | Tenant isolation | As Beta, create an order dated 2031-03-15. As Alpha, open the table for that date and the order form | Alpha sees none of Beta's orders, customers or products |
+| 18 | Fallback | If a client shows no widget at all | The text summary still answers the question |
+
+### Things that may differ between clients (to watch for, not yet seen)
+
+| What | Claude web | Claude Desktop | ChatGPT |
+| --- | --- | --- | --- |
+| Widget updates | Fetched again on a new chat | Caches widget HTML hard: quit the app fully (not only close the window) to get a new version | May need the connector refreshed in Plugins settings |
+| Host CSS variables | Expected | Expected | May send fewer; then the `light-dark()` fallbacks are used, so colours can differ slightly |
+| `updateModelContext` (item 11) | Not known | Not known | Not known |
+| Widget height | `autoResize` | `autoResize` | `autoResize`; check for a fixed-height frame |
+| Tool choice for the prompts | Depends on the model | Same as web | A different model, so it may pick differently |
+
+### Results (tested by hand on 2026-12-26)
+
+| Checklist item | Claude (Alpha) | ChatGPT (Beta) |
+| --- | --- | --- |
+| 1. Orders table renders | ✅ | ✅ |
+| 2. Sales chart renders | ✅ | ✅ |
+| 3. Order form renders | ✅ | ✅ |
+| 8. Load more | not tested | ✅ |
+| 9. Chart grouping buttons | ✅ | ✅ |
+| 10. Create order from the form | ✅ order #1000072, total 240.00 | ✅ order #1000005, total 60.00 |
+| 17. Tenant isolation | ✅ | n/a |
+
+**Isolation check:** Beta created an order dated 2026-12-25 in ChatGPT (the checklist suggested 2031-03-15). Alpha, asking for orders dated 2026-12-25 in Claude, got "No orders match" (`claude-2.png`).
+
+**Difference between the clients:** ChatGPT also wrote its own text table of the orders next to the widget. Claude gave a short summary instead.
+
+**Not tested:** items 4 to 7, 11 to 16 and 18.
+
+## Practice questions
+
+Practice: 1 A, 2 B, 3 C, 4 D, 5 A, 6 B, 7 D, 8 C, 9 B, 10 C, 11 D, 12 A, 13 D, 14 C, 15 A
+
 ## Reflection
 
-- **What I learned:**
-- **What was hard and how I got past it:**
-- **What I will learn next on my own:**
+- **What I learned:** A tool can show a real screen in the chat: its `_meta.ui.resourceUri` points at a `ui://` page, and the same widgets worked in Claude and ChatGPT. A widget calls tools back through the host, so the server checks my company again on every call.
+  - `registerAppResource` registers the page and `registerAppTool` links a tool to it (`src/widgets.ts`, `src/index.ts`).
+  - A Worker has no file system, so each widget is built into one HTML file and stored as a string in a generated module (`scripts/build-widgets.ts`).
+  - The widget calls a tool with `app.callServerTool` and never sends a company id (`widgets/order-form/main.tsx`).
+  - The widget HTML holds no data and is the same for every company; only the tool result is tenant-scoped (`test/widgets.test.ts`).
+  - Tool descriptions decide which screen appears: `get_sales_summary` first said to call it only when a period was named (`src/index.ts`).
+  - `create_order` is not idempotent, so the form locks its button after a click (`widgets/order-form/main.tsx`).
+  - Better Auth's built-in invitation endpoints skipped the verified-email check, so they are now closed (`src/auth.ts`).
+  - Hyperdrive caching must be off, or one company could get another's cached rows (checked with `npx wrangler hyperdrive get <id>`).
+- **What was hard and how I got past it:** Many tenancy tests were skipped, and the run still looked green, because the shared line in `.dev.vars` pointed at the enterprise database. A skipped test proves nothing, so I did not count the run as a pass.
+  - I compared only the Neon host names (never the passwords) in `.env.migrate` and `.dev.vars`, found the shared line on the enterprise host, fixed it and ran the tests again.
+  - The next run then failed in `rls.test`, because an old test row (`categories`, company `tenancy-test-dedicated-rls`) was left on the shared `step-09` branch. I deleted that one row, checked with a read-only query that no test made it again, and the tenancy suite passed 91 of 91.
+  - Lesson: when tests are skipped, find out why before trusting the result, and check which database a test really talks to.
+- **What I will learn next on my own:** How to test the widgets' error states and light theme, which I did not test in this step.
+  - Error states: an expired sign-in during **Load more**, a server error from `create_order` (the button must unlock and say nothing was created), and a chart period with no sales.
+  - Light theme: how each client's host CSS variables look in light mode, and whether the `light-dark()` fallbacks are readable where a client sends fewer variables.
+  - How to test a widget automatically, outside a real client, so these checks run in CI instead of only by hand.
