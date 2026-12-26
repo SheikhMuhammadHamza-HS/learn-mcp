@@ -1,0 +1,6 @@
+# The root .gitignore ignores every .env.* file; keep this example committed.
+!.env.embed.example
+
+# Widget build output (scripts/build-widgets.ts); rebuilt by npm run build:widgets.
+widgets/dist/
+src/widgets/bundles.generated.ts

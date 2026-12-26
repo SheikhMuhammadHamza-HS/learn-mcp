@@ -1,0 +1,62 @@
+fieldset {
+  border: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+label {
+  display: grid;
+  gap: 4px;
+  color: var(--sub);
+  font-size: var(--text-sm);
+}
+
+select,
+input {
+  font: inherit;
+  font-size: var(--text-md);
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.lines {
+  display: grid;
+  gap: 6px;
+}
+
+.line {
+  display: grid;
+  grid-template-columns: 1fr 80px auto;
+  gap: 6px;
+}
+
+.actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+button.primary {
+  border-color: var(--ring);
+  font-weight: var(--font-weight-medium, 500);
+}
+
+.success {
+  color: var(--color-text-success, light-dark(#067647, #47cd89));
+}
+
+fieldset p.muted {
+  margin: 0;
+}
