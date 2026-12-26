@@ -130,7 +130,7 @@ The one failure is `test/db/migrate-all.test.ts`, whose 5 tests were skipped: Ne
 
 So the full `npm test` has still not passed in one run. Every test has passed in at least one run.
 
-## Widgets (prompts 2 to 5)
+## Widgets (prompts 2 to 6)
 
 The plan is in `plan.md` (prompt 2), including two additions: the OrderForm's submit button is disabled after a click until the result or an error shows, and the form says so when `open_order_form`'s lists are cut at their limit.
 
@@ -203,6 +203,37 @@ The plan is in `plan.md` (prompt 2), including two additions: the OrderForm's su
 - Whether each host supports `updateModelContext` is not known yet.
 - The Worker now carries three widgets of about 458 KiB each. Its deployed size has not been checked.
 - The full `npm test` was not run after these changes.
+
+### Prompt 6: letting the model choose
+
+**What changed:** only descriptions, in `src/index.ts` and `src/widgets.ts`. No schema, handler or widget code changed.
+
+- Each widget tool's description now starts with the screen it shows, gives the kinds of request it is for with example wording, and names the tool to use instead when it is the wrong one:
+  - `list_orders`: individual orders, one by one, as a table. Not for totals, trends or rankings, and not for making an order.
+  - `get_sales_summary`: totals, trends, best sellers, biggest buyers, or "a chart", for a period or all time, as a bar chart. Not for individual orders. It used to say "call this only when a period is named", which would have sent "chart our revenue by month" to `answer_business_question`, which shows no screen.
+  - `open_order_form`: making, entering or recording a new order, even when a customer or product is named, unless exact ids and quantities were given. Not for looking at orders.
+- `create_order` now says to call it directly only with exact ids and quantities, and otherwise to call `open_order_form`.
+- `answer_business_question` now says it shows no screen, and points to `get_sales_summary` (chart) and `list_orders` (table) for the questions they overlap with.
+- Each `ui://` resource now has a one-line description of its screen and which tool shows it.
+
+**Prompts that should each produce a different widget**
+
+| Prompt | Expected tool | Expected widget |
+| --- | --- | --- |
+| "Show me our orders from last month." | `list_orders` (with `dateFrom`, `dateTo`) | Orders table |
+| "What did our biggest customer buy recently? List the orders." | `get_sales_summary` or `list_orders`, then `list_orders` with `customerId` | Orders table |
+| "Chart our revenue by month for this year." | `get_sales_summary` (`groupBy: "month"`) | Sales chart |
+| "Which products sold best last quarter?" | `get_sales_summary` (`groupBy: "product"`) | Sales chart |
+| "Who are our top customers?" | `get_sales_summary` (`groupBy: "customer"`) | Sales chart |
+| "I want to place a new order." | `open_order_form` | Order form |
+| "Enter an order for one of our customers." | `open_order_form` | Order form |
+| "What is our average order value?" | `answer_business_question` | None (text answer) |
+
+The last row is a control: a question with no matching screen should get a text answer, not a widget.
+
+**Results:** `npm run typecheck` passes, and `test/widgets.test.ts` passes 5 of 5. No test checks description wording.
+
+**Not checked yet:** whether Claude and ChatGPT really pick these tools for these prompts. That needs the deployed server (prompt 7). The table above is what the descriptions aim for, not a result.
 
 ## Reflection
 

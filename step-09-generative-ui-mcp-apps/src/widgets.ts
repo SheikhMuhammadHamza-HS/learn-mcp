@@ -19,6 +19,14 @@ const WIDGET_TITLES: Record<keyof typeof WIDGET_URIS, string> = {
   "order-form": "Order form",
 };
 
+// What each screen is for, in the same words as its tool's description, so a
+// host or model that reads resource descriptions gets the same picture.
+const WIDGET_DESCRIPTIONS: Record<keyof typeof WIDGET_URIS, string> = {
+  "orders-table": "A table of individual orders (number, date, customer, total) with Load more. Shown by list_orders.",
+  "sales-chart": "A bar chart of sales totals by month, product or customer, with grouping buttons. Shown by get_sales_summary.",
+  "order-form": "A form to pick a customer, products and quantities and create an order. Shown by open_order_form.",
+};
+
 /**
  * Registers every widget as a ui:// resource, served with the MCP Apps mime
  * type so the host renders it in a sandboxed frame rather than showing its
@@ -33,7 +41,7 @@ export function registerWidgets(server: McpServer): void {
       server,
       WIDGET_TITLES[name],
       uri,
-      { description: `The ${WIDGET_TITLES[name].toLowerCase()} widget (an MCP Apps page).` },
+      { description: WIDGET_DESCRIPTIONS[name] },
       async () => ({
         contents: [{ uri, mimeType: RESOURCE_MIME_TYPE, text: WIDGET_BUNDLES[name] }],
       }),

@@ -303,7 +303,11 @@ function createServer(caller: TenantContext | undefined) {
         "reporting question your company could actually ask (revenue, best " +
         "sellers, best customers, order trends, geography), instead of " +
         "trying to compute it yourself from describe_schema's structure or " +
-        "from other tool results.",
+        "from other tool results. Returns text and rows, with no screen: " +
+        "when the user wants to see revenue by month, top products or top " +
+        "customers, call get_sales_summary instead (it shows a chart), and " +
+        "for a list of individual or recent orders call list_orders (it " +
+        "shows a table).",
       inputSchema: z.object({
         question: z.enum(BUSINESS_QUESTIONS).describe("Which fixed question to run."),
         limit: z
@@ -404,13 +408,15 @@ function createServer(caller: TenantContext | undefined) {
     {
       title: "List orders",
       description:
-        "List your own company's orders, newest first, with optional " +
-        "filters (a date range, one customer, one product) and cursor " +
-        "pagination. Shows the orders as an interactive table in the chat, " +
-        "with a 'Load more' button for the next page. Call this for 'show " +
-        "me the orders' or 'what did customer X buy' instead of guessing " +
-        "from answer_business_question, which only returns fixed summaries, " +
-        "never a row-level order list.",
+        "Show your own company's individual orders as a table in the chat " +
+        "(order number, date, customer, total), newest first, with a 'Load " +
+        "more' button for the next page. Optional filters: a date range, one " +
+        "customer, one product. Use it when the user wants to see, list, find " +
+        "or check orders one by one: 'show me last month's orders', 'what " +
+        "did customer X buy', 'find the orders for product Y'. Not for " +
+        "totals, trends or rankings ('how much did we sell', 'best " +
+        "products'): use get_sales_summary, which shows a chart. Not for " +
+        "making an order: use open_order_form.",
       _meta: { ui: { resourceUri: WIDGET_URIS["orders-table"] } },
       inputSchema: z.object({
         dateFrom: z
@@ -483,13 +489,15 @@ function createServer(caller: TenantContext | undefined) {
     {
       title: "Get a sales summary",
       description:
-        "Summarize your own company's sales grouped by month, product or " +
-        "customer, with an optional date range. Shows the totals as a bar " +
-        "chart in the chat, with buttons to switch the grouping. Like " +
-        "answer_business_question's monthly_revenue/top_products/" +
-        "top_customers, but lets you narrow to a date range -- call this " +
-        "instead of answer_business_question when the request names a " +
-        "period ('last quarter', 'in 2026-06') rather than 'all time'.",
+        "Show your own company's sales totals as a bar chart in the chat, " +
+        "grouped by month (revenue over time), product (best sellers) or " +
+        "customer (biggest buyers), with buttons to switch the grouping. " +
+        "Use it when the user asks how much was sold, how sales are trending, " +
+        "which products or customers are top, or asks for a chart or graph: " +
+        "'chart our revenue by month', 'what were our best-selling products " +
+        "last quarter', 'who are our biggest customers this year'. Give " +
+        "dateFrom/dateTo for a period, or leave them out for all time. Not " +
+        "for individual orders: use list_orders, which shows a table.",
       _meta: { ui: { resourceUri: WIDGET_URIS["sales-chart"] } },
       inputSchema: z.object({
         groupBy: z.enum(SALES_SUMMARY_GROUPINGS).describe("How to group the summary."),
@@ -545,7 +553,10 @@ function createServer(caller: TenantContext | undefined) {
         "calling this with the same arguments twice creates two separate " +
         "orders, not one. The customer and every product must already " +
         "exist in your own company; an unknown id fails the whole call " +
-        "with nothing written, rather than creating a partial order.",
+        "with nothing written, rather than creating a partial order. Call " +
+        "this directly only when the user has given the exact customer id, " +
+        "product ids and quantities; otherwise call open_order_form, so they " +
+        "choose them in a form instead of you guessing ids.",
       inputSchema: z.object({
         customerId: z.number().int().positive().describe("An existing customer id in your own company."),
         orderDate: calendarDateSchema.describe("The order's date (YYYY-MM-DD)."),
@@ -622,12 +633,15 @@ function createServer(caller: TenantContext | undefined) {
     {
       title: "Open the order form",
       description:
-        "Open an interactive order form in the chat for your own company: " +
-        "the user picks a customer, products and quantities, then clicks " +
-        "Create order, and the form calls create_order itself. Call this " +
-        "when the user wants to enter or place an order and has not given " +
-        "every customer id, product id and quantity; call create_order " +
-        "directly when they have. Nothing is written until the user submits.",
+        "Show an order form in the chat for your own company: the user picks " +
+        "a customer, a date, products and quantities from their own lists, " +
+        "then clicks Create order, and the form calls create_order itself. " +
+        "Use it when the user wants to make, enter, place, add or record a " +
+        "new order, or asks for an order form: 'I want to place an order', " +
+        "'enter a new order for a customer'. Use it even when they name a " +
+        "customer or product, unless they gave the exact customer id, " +
+        "product ids and quantities. Nothing is written until the user " +
+        "submits. Not for looking at existing orders: use list_orders.",
       inputSchema: z.object({}),
       outputSchema: z.object({
         customers: z
