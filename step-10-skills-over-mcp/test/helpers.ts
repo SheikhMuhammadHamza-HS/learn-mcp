@@ -1,6 +1,7 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import worker from "../src/index";
 
 // @cloudflare/vitest-plugin gives each test file its own fresh, empty local
@@ -337,9 +338,10 @@ export async function createSecondTestAccount(): Promise<TestAccount> {
  * wired directly into worker.fetch — no socket, but otherwise the same
  * request each client (Claude, ChatGPT, the Inspector) actually sends,
  * bearer token included. Defaults to the cached account; pass `token` to
- * act as a different, specific account instead.
+ * act as a different, specific account instead. `protocol` picks the
+ * revision the client negotiates (the 2025 handshake unless asked).
  */
-async function withClient<T>(use: (client: Client) => Promise<T>, token?: string): Promise<T> {
+async function withClient<T>(use: (client: Client) => Promise<T>, token?: string, protocol: ClientProtocol = "2025-11-25"): Promise<T> {
   const authToken = token ?? (await getCachedTestAccount()).token;
   const transport = new StreamableHTTPClientTransport(
     new URL("http://workers.test/mcp"),
@@ -354,7 +356,12 @@ async function withClient<T>(use: (client: Client) => Promise<T>, token?: string
       },
     },
   );
-  const client = new Client({ name: "test-client", version: "0.0.1" });
+  // The SDK client speaks the 2025 handshake unless told otherwise. Pinning
+  // 2026-07-28 makes it negotiate with server/discover, like a current host.
+  const client = new Client(
+    { name: "test-client", version: "0.0.1" },
+    protocol === "2026-07-28" ? { versionNegotiation: { mode: { pin: "2026-07-28" } } } : undefined,
+  );
   await client.connect(transport);
   try {
     return await use(client);
@@ -396,6 +403,23 @@ export async function listPrompts(token?: string) {
 
 export async function readResource(uri: string, token?: string) {
   return withClient((client) => client.readResource({ uri }), token);
+}
+
+/** Which protocol revision the test client negotiates. */
+export type ClientProtocol = "2025-11-25" | "2026-07-28";
+
+/**
+ * Runs `use` with the SDK's host-side skills client, which lists, gets and
+ * reads a server's skills and checks every file's size and digest against
+ * the entry, as a real host does before it loads a skill. Defaults to the
+ * 2026-07-28 protocol, the one whose results carry ttlMs and cacheScope.
+ */
+export async function withSkills<T>(
+  use: (skills: SkillsClient) => Promise<T>,
+  token?: string,
+  protocol: ClientProtocol = "2026-07-28",
+): Promise<T> {
+  return withClient((client) => use(new SkillsClient(client)), token, protocol);
 }
 
 export async function getPrompt(name: string, arguments_?: Record<string, string>, token?: string) {

@@ -6,7 +6,9 @@ import { defineConfig } from "vitest/config";
 // in vitest.config.ts, which every tool-level test file stays in.
 export default defineConfig({
   test: {
-    include: ["test/db/**/*.test.ts"],
+    // test/node/** also runs here: plain Node tests that need no Worker
+    // runtime, such as building the bundle with wrangler.
+    include: ["test/db/**/*.test.ts", "test/node/**/*.test.ts"],
     // Every test here makes real network round trips to Neon (branch
     // creation, connect, migrate, query) — the default 5s is too tight.
     testTimeout: 30_000,

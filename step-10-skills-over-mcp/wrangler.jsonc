@@ -57,6 +57,18 @@
 	"alias": {
 		"zod/v4": "zod",
 	},
+	// Skill files (src/skills/<name>/SKILL.md) are bundled as plain text, so
+	// `import md from "./x/SKILL.md"` gives the file's exact bytes as a string.
+	// A Worker has no file system to read them from at run time, and the
+	// digests the server publishes must match the bytes it serves. Vitest reads
+	// this same rule through @cloudflare/vitest-plugin (test/skills.test.ts).
+	"rules": [
+		{
+			"type": "Text",
+			"globs": ["**/*.md"],
+			"fallthrough": true,
+		},
+	],
 	// Per-company settings cache (src/settings.ts). Every key starts with
 	// org:<orgId>: and is built with tenantKey(). Local dev and tests use a
 	// simulated namespace, not this one.

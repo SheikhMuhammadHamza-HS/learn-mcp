@@ -8,6 +8,7 @@ import {
 import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { WIDGET_URIS, registerWidgets } from "./widgets";
+import { registerSkills } from "./skills";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { auth } from "./auth";
@@ -398,6 +399,7 @@ function createServer(caller: TenantContext | undefined) {
   );
 
   registerWidgets(server);
+  registerSkills(server, caller);
 
   // registerAppTool is server.registerTool plus the MCP Apps link: _meta.ui
   // names the widget the host shows with this tool's result. A host without
