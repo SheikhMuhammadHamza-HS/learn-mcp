@@ -1,0 +1,21 @@
+{
+  // The widgets run in the browser inside the host's iframe, not in the
+  // Worker, so they get the DOM library and React's JSX here, apart from the
+  // Worker's own tsconfig.json at the step root.
+  "compilerOptions": {
+    "target": "es2022",
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "types": ["node"],
+    "paths": { "@shared/*": ["./shared/*"] },
+    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["dist"]
+}

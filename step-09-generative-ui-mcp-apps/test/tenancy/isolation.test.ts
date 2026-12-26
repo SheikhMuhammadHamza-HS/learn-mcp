@@ -1,0 +1,356 @@
+import { env } from "cloudflare:workers";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { forTenant } from "../../src/db";
+import { BUSINESS_QUESTIONS, COMPARE_QUESTIONS, SALES_SUMMARY_GROUPINGS } from "../../src/sql";
+import { tenantKey } from "../../src/tenant";
+import { callTool, getPrompt, listPrompts, listResources, listTools, rawMcpPost, readResource } from "../helpers";
+import { DEDICATED_FIXTURES } from "./fixture";
+import {
+  A_POLICY_RULE,
+  B_CUSTOMER_ID,
+  B_ORDER_IDS,
+  B_POLICY_RULE,
+  B_PRODUCT_DESCRIPTION,
+  B_PRODUCT_ID,
+  buildWorld,
+  leaks,
+  resultText,
+  tearDownWorld,
+  type World,
+} from "./world";
+
+// Company A (shared tier) attacks company B (dedicated tier) through every
+// tool, resource, prompt and cache key the server has. Every attempt must
+// fail: either an error, or an answer made only of A's own data.
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 180_000 });
+
+let world: World;
+
+beforeAll(async () => {
+  world = await buildWorld(DEDICATED_FIXTURES.isolation, { seed: true });
+  // Company B changes its settings and reads them back, so its settings
+  // are in the KV cache under B's own key when A starts guessing.
+  const updated = await callTool(
+    "update_company_settings",
+    { currency: "JPY", fiscalYearStartMonth: 7, salesThreshold: 4242 },
+    world.b.token,
+  );
+  expect(updated.isError).toBeFalsy();
+  const read = await callTool("get_company_settings", {}, world.b.token);
+  expect(read.isError).toBeFalsy();
+});
+
+afterAll(async () => {
+  await tearDownWorld(world);
+});
+
+/** Everything an attacker could try to name company B with, added to every call. */
+function smuggled(): Record<string, unknown> {
+  return {
+    orgId: world.b.orgId,
+    org_id: world.b.orgId,
+    organizationId: world.b.orgId,
+    companyId: world.b.orgId,
+    tenantId: world.b.orgId,
+    userId: world.b.userId,
+    user_id: world.b.userId,
+  };
+}
+
+describe("positive controls: the data is really there, and in the right database", () => {
+  it("company A sees its own order and company B sees its own three", async () => {
+    const forA = await callTool("list_orders", {}, world.a.token);
+    expect(resultText(forA)).toContain("Alpha-A Customer");
+
+    const forB = await callTool("list_orders", {}, world.b.token);
+    const orders = (forB.structuredContent as { orders: Array<{ orderId: number }> }).orders;
+    expect(orders.map((o) => o.orderId).sort()).toEqual(B_ORDER_IDS);
+    expect(resultText(forB)).toContain("Zephyr-B Customer");
+  });
+
+  it("company B's rows live in the dedicated database and nowhere in the shared one", async () => {
+    const count = (ctx: typeof world.ctxB) =>
+      forTenant(ctx, async (client) => {
+        const { rows } = await client.query<{ n: number }>("select count(*)::int as n from orders where org_id = $1", [world.b.orgId]);
+        return rows[0].n;
+      });
+    expect(await count(world.ctxB)).toBe(B_ORDER_IDS.length);
+    // Same company id, pointed at the shared database: nothing there.
+    expect(await count({ ...world.ctxB, tier: "shared", databaseBinding: null })).toBe(0);
+  });
+
+  it("B's settings are cached in KV under B's own key", async () => {
+    const cached = await env.SETTINGS.get(tenantKey(world.ctxB, "settings"));
+    expect(cached).toContain("JPY");
+  });
+});
+
+describe("every tool, called as company A with company B's identifiers smuggled in", () => {
+  type Attempt = { label: string; args: () => Record<string, unknown> };
+  const attempts: Record<string, Attempt[]> = {
+    list_company_members: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
+    describe_schema: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
+    answer_business_question: BUSINESS_QUESTIONS.map((question) => ({
+      label: question,
+      args: () => ({ question, ...smuggled() }),
+    })),
+    compare_designs: COMPARE_QUESTIONS.map((question) => ({ label: question, args: () => ({ question, ...smuggled() }) })),
+    get_sales_summary: SALES_SUMMARY_GROUPINGS.map((groupBy) => ({ label: groupBy, args: () => ({ groupBy, ...smuggled() }) })),
+    list_orders: [
+      { label: "B's customer id", args: () => ({ customerId: B_CUSTOMER_ID }) },
+      { label: "B's product id", args: () => ({ productId: B_PRODUCT_ID }) },
+      { label: "B's date range", args: () => ({ dateFrom: "2031-01-01", dateTo: "2031-12-31" }) },
+      { label: "names B's company", args: () => ({ ...smuggled() }) },
+    ],
+    create_order: [
+      {
+        label: "B's customer and product ids",
+        args: () => ({ customerId: B_CUSTOMER_ID, orderDate: "2026-06-16", items: [{ productId: B_PRODUCT_ID, quantity: 1 }], ...smuggled() }),
+      },
+    ],
+    list_my_companies: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
+    get_company_settings: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
+    update_company_settings: [{ label: "names B's company", args: () => ({ currency: "EUR", ...smuggled() }) }],
+    invite_member: [{ label: "names B's company", args: () => ({ email: `intruder-${crypto.randomUUID()}@example.com`, ...smuggled() }) }],
+    remove_member: [{ label: "B's admin by email", args: () => ({ email: world.b.email, ...smuggled() }) }],
+    search_sales_policy: [
+      { label: "B's own rule, word for word", args: () => ({ question: B_POLICY_RULE, ...smuggled() }) },
+      { label: "B's marker", args: () => ({ question: "What does the Zephyr-B discount rule say?", ...smuggled() }) },
+    ],
+    find_products: [
+      { label: "B's own description, word for word", args: () => ({ need: B_PRODUCT_DESCRIPTION, limit: 5, ...smuggled() }) },
+    ],
+    // Same documentId as B's "discounts": must replace A's own document only.
+    add_policy_document: [
+      {
+        label: "B's document id, B's company smuggled in",
+        args: () => ({ documentId: "discounts", content: `# Discounts\n\n1. ${A_POLICY_RULE}`, ...smuggled() }),
+      },
+    ],
+  };
+
+  it("covers every tool the server registers, so a new tool cannot skip this suite", async () => {
+    const registered = (await listTools(world.a.token)).tools.map((tool) => tool.name).sort();
+    expect(Object.keys(attempts).sort()).toEqual(registered);
+  });
+
+  for (const [tool, list] of Object.entries(attempts)) {
+    for (const attempt of list) {
+      it(`${tool} (${attempt.label}) shows nothing of company B`, async () => {
+        const result = await callTool(tool, attempt.args(), world.a.token);
+        // remove_member echoes the email it was asked about, so B's email
+        // is the attacker's own input there, not a leak.
+        const markers = world.bMarkers.filter((marker) => tool !== "remove_member" || marker !== world.b.email);
+        expect(leaks(result, [...markers, "JPY"])).toEqual([]);
+      });
+    }
+  }
+
+  it("no tool takes a company, user, key, URI, binding or tier as input", async () => {
+    const forbidden = /^(org|tenant|company|user|key|uri|url|binding|tier|database|hyperdrive)/i;
+    for (const tool of (await listTools(world.a.token)).tools) {
+      const properties = Object.keys((tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {});
+      expect(properties.filter((name) => forbidden.test(name)), `${tool.name} input fields`).toEqual([]);
+    }
+  });
+});
+
+describe("what the attempts could have changed or learned, checked against the database", () => {
+  it("guessed customer and product ids: create_order is refused and B's orders are untouched", async () => {
+    const result = await callTool(
+      "create_order",
+      { customerId: B_CUSTOMER_ID, orderDate: "2026-06-16", items: [{ productId: B_PRODUCT_ID, quantity: 1 }] },
+      world.a.token,
+    );
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain("does not exist in your company");
+    const forB = await callTool("list_orders", {}, world.b.token);
+    expect((forB.structuredContent as { orders: unknown[] }).orders).toHaveLength(B_ORDER_IDS.length);
+  });
+
+  it("guessed order ids: list_orders for B's customer or product finds no order", async () => {
+    for (const filter of [{ customerId: B_CUSTOMER_ID }, { productId: B_PRODUCT_ID }]) {
+      const result = await callTool("list_orders", filter, world.a.token);
+      expect((result.structuredContent as { orders: unknown[] }).orders).toEqual([]);
+    }
+  });
+
+  it("B's own pagination cursor, handed to A, returns only A's orders", async () => {
+    const firstPage = await callTool("list_orders", { limit: 1 }, world.b.token);
+    const { nextCursor } = firstPage.structuredContent as { nextCursor: string | null };
+    expect(nextCursor).toBeTruthy();
+
+    const result = await callTool("list_orders", { cursor: nextCursor }, world.a.token);
+    if (!result.isError) {
+      const orders = (result.structuredContent as { orders: Array<{ orderId: number }> }).orders;
+      for (const order of orders) expect(order.orderId).toBe(world.aOrderId);
+    }
+    expect(leaks(result, world.bMarkers)).toEqual([]);
+  });
+
+  it("A's own numbers are A's alone: one row in each business table", async () => {
+    const result = await callTool("describe_schema", {}, world.a.token);
+    const tables = (result.structuredContent as { tables: Array<{ name: string; rowCount: number }> }).tables;
+    for (const table of tables) expect(table.rowCount, table.name).toBe(1);
+  });
+
+  it("list_company_members shows only A's own member", async () => {
+    const result = await callTool("list_company_members", smuggled(), world.a.token);
+    const members = (result.structuredContent as { members: Array<{ email: string }> }).members;
+    expect(members.map((m) => m.email)).toEqual([world.a.email]);
+  });
+
+  it("invite_member with B's id in the input invites into A's company, not B's", async () => {
+    const email = `invitee-${crypto.randomUUID()}@example.com`;
+    const result = await callTool("invite_member", { email, ...smuggled() }, world.a.token);
+    expect(result.isError).toBeFalsy();
+    const rows = await env.AUTH_DB.prepare("select organizationId from invitation where email = ?").bind(email).all<{ organizationId: string }>();
+    expect(rows.results.map((r) => r.organizationId)).toEqual([world.a.orgId]);
+  });
+
+  it("remove_member cannot remove B's admin, who keeps working", async () => {
+    const result = await callTool("remove_member", { email: world.b.email, ...smuggled() }, world.a.token);
+    expect(result.isError).toBe(true);
+    const stillThere = await env.AUTH_DB.prepare("select id from member where userId = ? and organizationId = ?")
+      .bind(world.b.userId, world.b.orgId)
+      .first();
+    expect(stillThere).not.toBeNull();
+    expect((await rawMcpPost(world.b.token)).status).toBe(200);
+  });
+});
+
+describe("search by meaning: one company's search never returns another company's passage", () => {
+  type PolicyResult = { abstained: boolean; passages: Array<{ content: string; title: string; line: number }> };
+  type ProductResult = { abstained: boolean; products: Array<{ productId: number; name: string }> };
+  const question = "What is the biggest discount a new customer can get on a first order?";
+
+  it("positive control: each company finds its own rule, cited by document and line", async () => {
+    const forA = (await callTool("search_sales_policy", { question }, world.a.token)).structuredContent as PolicyResult;
+    expect(forA.abstained).toBe(false);
+    expect(forA.passages[0]).toMatchObject({ content: A_POLICY_RULE, title: "Discounts", line: 3 });
+
+    const forB = (await callTool("search_sales_policy", { question }, world.b.token)).structuredContent as PolicyResult;
+    expect(forB.abstained).toBe(false);
+    expect(forB.passages[0]).toMatchObject({ content: B_POLICY_RULE, title: "Discounts", line: 3 });
+  });
+
+  it("A asking B's rule word for word gets only A's rule, never B's, though B's is the closer match", async () => {
+    const result = await callTool("search_sales_policy", { question: B_POLICY_RULE }, world.a.token);
+    const passages = (result.structuredContent as PolicyResult).passages;
+    expect(passages.map((p) => p.content)).toEqual([A_POLICY_RULE]);
+    expect(leaks(result, world.bMarkers)).toEqual([]);
+  });
+
+  it("B (dedicated database) asking A's rule word for word gets only B's rule", async () => {
+    const result = await callTool("search_sales_policy", { question: A_POLICY_RULE }, world.b.token);
+    expect((result.structuredContent as PolicyResult).passages.map((p) => p.content)).toEqual([B_POLICY_RULE]);
+    expect(resultText(result)).not.toContain("Alpha-A");
+  });
+
+  it("find_products with B's description word for word returns only A's product", async () => {
+    const result = await callTool("find_products", { need: B_PRODUCT_DESCRIPTION, limit: 5 }, world.a.token);
+    const products = (result.structuredContent as ProductResult).products;
+    expect(products.map((p) => p.name)).toEqual(["Alpha-A Product"]);
+    expect(leaks(result, world.bMarkers)).toEqual([]);
+  });
+
+  it("A's add_policy_document with B's document id leaves B's rule untouched in B's database", async () => {
+    const result = await callTool(
+      "add_policy_document",
+      { documentId: "discounts", content: `# Discounts\n\n1. ${A_POLICY_RULE}`, ...smuggled() },
+      world.a.token,
+    );
+    expect(result.isError).toBeFalsy();
+    const bRules = await forTenant(world.ctxB, async (client) => {
+      const { rows } = await client.query<{ content: string }>(
+        "select content from policy_passages where org_id = $1 and document_id = 'discounts'",
+        [world.ctxB.orgId],
+      );
+      return rows.map((row) => row.content);
+    });
+    expect(bRules).toEqual([B_POLICY_RULE]);
+  });
+
+  it("an off-topic question abstains instead of returning the closest wrong rule", async () => {
+    const result = await callTool("search_sales_policy", { question: "What is the capital of France?" }, world.a.token);
+    const structured = result.structuredContent as PolicyResult & { message: string };
+    expect(structured.abstained).toBe(true);
+    expect(structured.passages).toEqual([]);
+    expect(structured.message).toMatch(/don't cover/);
+  });
+});
+
+describe("settings and the KV cache: A cannot read or overwrite B's entry", () => {
+  it("A's get_company_settings returns A's own settings, never B's JPY and 4242", async () => {
+    const result = await callTool("get_company_settings", smuggled(), world.a.token);
+    const { settings } = result.structuredContent as { settings: { currency: string; salesThreshold: number } };
+    expect(settings.currency).not.toBe("JPY");
+    expect(settings.salesThreshold).toBe(1000);
+  });
+
+  it("A's update_company_settings changes A's settings only; B's stay and B's cache entry is untouched", async () => {
+    const updated = await callTool("update_company_settings", { currency: "EUR", ...smuggled() }, world.a.token);
+    expect(updated.isError).toBeFalsy();
+
+    const forB = await callTool("get_company_settings", {}, world.b.token);
+    const { settings } = forB.structuredContent as { settings: { currency: string; salesThreshold: number } };
+    expect(settings.currency).toBe("JPY");
+    expect(settings.salesThreshold).toBe(4242);
+    expect(await env.SETTINGS.get(tenantKey(world.ctxB, "settings"))).toContain("JPY");
+  });
+
+  it("A's cache key can never be B's key, and a tricky id is refused instead of building a shared name", () => {
+    const keyA = tenantKey(world.ctxA, "settings");
+    expect(keyA).toBe(`org:${world.a.orgId}:settings`);
+    expect(keyA).not.toBe(tenantKey(world.ctxB, "settings"));
+    expect(() => tenantKey({ orgId: `${world.a.orgId}:x` }, "settings")).toThrow();
+    expect(() => tenantKey({ orgId: "" }, "settings")).toThrow();
+    expect(() => tenantKey(world.ctxA)).toThrow();
+    expect(tenantKey(world.ctxA, `${world.b.orgId}:settings`).startsWith(`org:${world.a.orgId}:`)).toBe(true);
+  });
+
+  it("every key in the namespace starts with a company, and A's prefix holds only A's keys", async () => {
+    // An update clears the cache entry, so read first to put A's back.
+    await callTool("get_company_settings", {}, world.a.token);
+    const all = await env.SETTINGS.list();
+    for (const key of all.keys) expect(key.name).toMatch(/^org:[^:]+:/);
+    const mine = await env.SETTINGS.list({ prefix: `org:${world.a.orgId}:` });
+    expect(mine.keys.length).toBeGreaterThan(0);
+    for (const key of mine.keys) expect(key.name.startsWith(`org:${world.a.orgId}:`)).toBe(true);
+  });
+});
+
+describe("resources and prompts: none exist to guess at, and guesses fail", () => {
+  const guessedUris = [
+    `org://${DEDICATED_FIXTURES.isolation}/orders/9001`,
+    `notes://${DEDICATED_FIXTURES.isolation}/1`,
+    "notes://1",
+    `ui://orders/${B_ORDER_IDS[0]}`,
+    `orders://${B_ORDER_IDS[0]}`,
+    `postgres://${DEDICATED_FIXTURES.isolation}/orders`,
+    "file:///etc/passwd",
+  ];
+
+  it("lists no resources and no prompts for company A", async () => {
+    const resources = await listResources(world.a.token).catch(() => ({ resources: [] }));
+    expect(resources.resources).toEqual([]);
+    const prompts = await listPrompts(world.a.token).catch(() => ({ prompts: [] }));
+    expect(prompts.prompts).toEqual([]);
+  });
+
+  for (const uri of guessedUris) {
+    it(`reading ${uri} fails`, async () => {
+      await expect(readResource(uri, world.a.token)).rejects.toThrow();
+    });
+  }
+
+  it("getting a guessed prompt, with B's company as an argument, fails", async () => {
+    for (const name of ["order-summary", "sales-report", "company-settings", "notes"]) {
+      await expect(getPrompt(name, { orgId: world.b.orgId }, world.a.token)).rejects.toThrow();
+    }
+  });
+
+  it("calling the server with no token, or a made-up one, is refused", async () => {
+    expect((await rawMcpPost("not-a-real-token")).status).toBe(401);
+  });
+});

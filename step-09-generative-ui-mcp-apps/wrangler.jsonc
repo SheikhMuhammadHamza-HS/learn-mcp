@@ -1,0 +1,69 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "learn-mcp-step-09",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-25",
+	"d1_databases": [
+		{
+			"binding": "AUTH_DB",
+			"database_name": "learn-mcp-step-09-auth",
+			"database_id": "92cf5ba9-4363-4e3a-9535-6bce07caffb7",
+		},
+	],
+	// Fronts Neon with pooling and lets the Worker connect as the
+	// least-privilege "connector" role (migration 0005) instead of the
+	// owner. Query caching is off: it's keyed on query text, not on the
+	// set_config'd tenant, so a cache hit could otherwise hand one
+	// company's cached rows to another.
+	"hyperdrive": [
+		{
+			"binding": "HYPERDRIVE",
+			"id": "22de805eb664491f9752f1fc1284f5d2",
+		},
+		// The enterprise company's own Neon database (a separate Neon project),
+		// reached as its connector role, caching off. The name must start with
+		// HYPERDRIVE_ and match the database_binding in that company's tenants
+		// row (migration 0007). A new dedicated company needs a binding here
+		// and a deploy, because Worker bindings are fixed at deploy time.
+		{
+			"binding": "HYPERDRIVE_ENTERPRISE",
+			"id": "f28eaf2bf4904428947c8b1ecf6f4b09",
+		},
+	],
+	// The production values: Workers reads this `vars` block for a deployed
+	// Worker. `.dev.vars` (git-ignored, localhost values) overrides them for
+	// `wrangler dev` only, so the same config file serves both without a
+	// manual switch.
+	"vars": {
+		"BETTER_AUTH_URL": "https://learn-mcp-step-09.hamza-mcp.workers.dev",
+		"MCP_RESOURCE": "https://learn-mcp-step-09.hamza-mcp.workers.dev/mcp",
+		// Which embedder src/embeddings.ts uses: "workers-ai" (bge-m3 through
+		// the AI binding) for the deployed Worker. Tests set "test" in
+		// vitest.config.ts, so they need no network and no Cloudflare login.
+		"EMBEDDINGS": "workers-ai",
+	},
+	// Workers AI, for embedding questions and new policy documents with
+	// @cf/baai/bge-m3 (1,024 numbers per text). Always remote: it runs on
+	// Cloudflare, so `wrangler dev` with it needs a login. Tests turn remote
+	// bindings off and use the test embedder instead.
+	"ai": {
+		"binding": "AI",
+	},
+	// Works around esbuild bundling "ZodLazy is not a constructor" when
+	// Better Auth's packages pull in zod's own internal modules through a
+	// different resolved path than our own "zod" import. Forcing every
+	// resolution through one path dedupes the bundle to a single zod
+	// instance. See the step README's troubleshooting note.
+	"alias": {
+		"zod/v4": "zod",
+	},
+	// Per-company settings cache (src/settings.ts). Every key starts with
+	// org:<orgId>: and is built with tenantKey(). Local dev and tests use a
+	// simulated namespace, not this one.
+	"kv_namespaces": [
+		{
+			"binding": "SETTINGS",
+			"id": "dee7a3b875494db8baed5772084f7c0f",
+		},
+	],
+}
