@@ -299,13 +299,10 @@ function createServer(caller: TenantContext | undefined) {
         "company's sales: monthly_revenue, top_products, top_customers, " +
         "revenue_by_category, average_order_value, order_count_by_month, " +
         "customers_by_city, recent_orders, repeat_customers or " +
-        "slow_moving_products. Each runs one already-written, parameterized " +
-        "SQL query against the normalized tables, scoped to your company " +
-        "— there is no way to run any other query. Call this for a " +
-        "reporting question your company could actually ask (revenue, best " +
-        "sellers, best customers, order trends, geography), instead of " +
-        "trying to compute it yourself from describe_schema's structure or " +
-        "from other tool results. Returns text and rows, with no screen: " +
+        "slow_moving_products. Each runs one fixed query scoped to your " +
+        "company; it can't run any other. Amounts are in your company's " +
+        "currency (see get_company_settings). Use these numbers rather than " +
+        "computing your own from other results. Returns text and rows, with no screen: " +
         "when the user wants to see revenue by month, top products or top " +
         "customers, call get_sales_summary instead (it shows a chart), and " +
         "for a list of individual or recent orders call list_orders (it " +
@@ -413,7 +410,10 @@ function createServer(caller: TenantContext | undefined) {
       description:
         "Show your own company's individual orders as a table in the chat " +
         "(order number, date, customer, total), newest first, with a 'Load " +
-        "more' button for the next page. Optional filters: a date range, one " +
+        "more' button for the next page. Up to 50 orders a page (default " +
+        "20): pass the result's nextCursor as cursor for the next one. " +
+        "Totals are in your company's currency (see get_company_settings). " +
+        "Optional filters: a date range, one " +
         "customer, one product. Use it when the user wants to see, list, find " +
         "or check orders one by one: 'show me last month's orders', 'what " +
         "did customer X buy', 'find the orders for product Y'. Not for " +
@@ -499,7 +499,10 @@ function createServer(caller: TenantContext | undefined) {
         "which products or customers are top, or asks for a chart or graph: " +
         "'chart our revenue by month', 'what were our best-selling products " +
         "last quarter', 'who are our biggest customers this year'. Give " +
-        "dateFrom/dateTo for a period, or leave them out for all time. Not " +
+        "dateFrom/dateTo for a period, or leave them out for all time. " +
+        "Amounts are in your company's currency (see get_company_settings). " +
+        "groupBy month returns at most the 25 most recent months: narrow " +
+        "the dates for older ones. Not " +
         "for individual orders: use list_orders, which shows a table.",
       _meta: { ui: { resourceUri: WIDGET_URIS["sales-chart"] } },
       inputSchema: z.object({
@@ -552,9 +555,10 @@ function createServer(caller: TenantContext | undefined) {
         "Create a new order for your own company: a customer and one or " +
         "more line items (product + quantity). Each line's price is " +
         "copied from the product's current catalog price -- never taken " +
-        "from the caller -- at the moment the order is created, so " +
-        "calling this with the same arguments twice creates two separate " +
-        "orders, not one. The customer and every product must already " +
+        "from the caller -- at the moment the order is created, in your " +
+        "company's currency. Calling this with the same arguments twice " +
+        "creates two separate orders, not one: if a call's outcome is " +
+        "unclear, check list_orders before calling again. The customer and every product must already " +
         "exist in your own company; an unknown id fails the whole call " +
         "with nothing written, rather than creating a partial order. Call " +
         "this directly only when the user has given the exact customer id, " +

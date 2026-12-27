@@ -3,7 +3,7 @@ name: monthly-sales-review
 description: Prepare a monthly sales review of the user's own company with Stockroom's sales tools. Pulls the month's totals, trend, best products, biggest customers and large orders, shows them as charts and a table, then writes a short summary with two or three recommendations. Use when the user asks for a monthly sales review, a month-end sales report, "how did we do last month", or a summary of one month's sales.
 license: MIT
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   owner: stockroom
 ---
 
@@ -99,6 +99,11 @@ Keep it under 250 words, in this shape:
    (follow up with a customer, restock a top product, review a discount).
    Never promise a result.
 
+   Before you recommend anything a policy governs (a discount, a return, a
+   credit term), call `search_sales_policy` with that question and cite the
+   rule you rely on as "(Title, line N)". If it abstains, don't make that
+   recommendation; say the policies don't cover it instead.
+
 Don't repeat the tables or charts as text: refer to them ("see the chart
 above"). If the user's client can't show widgets, the tools also return a
 text summary; use that instead and keep the same shape.
@@ -107,7 +112,9 @@ text summary; use that instead and keep the same shape.
 
 - It doesn't create, change or cancel orders. If the user wants to act on a
   recommendation by placing an order, use `open_order_form` and let them
-  confirm it themselves.
+  confirm it themselves. If the order may reach the company's
+  `salesThreshold`, first list the sign-off steps from the
+  `company-playbook` skill, if there is one.
 - It doesn't change company settings or targets.
 - It reviews one month. For a quarter or a year, run it once with the
   whole period's dates and say that it is a longer period.

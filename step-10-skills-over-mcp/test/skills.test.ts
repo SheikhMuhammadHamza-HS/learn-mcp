@@ -25,7 +25,7 @@ describe("skills over MCP", () => {
     expect(review, "monthly-sales-review is listed").toBeDefined();
     expect(review?.frontmatter.name).toBe("monthly-sales-review");
     expect(review?.frontmatter.description.length).toBeGreaterThan(0);
-    expect((review?.frontmatter.metadata as Record<string, string> | undefined)?.version).toBe("1.0.0");
+    expect((review?.frontmatter.metadata as Record<string, string> | undefined)?.version).toBe("1.1.0");
     expect(listing.cacheScope).toBe(SKILLS_CACHE_HINT.cacheScope);
     expect(listing.ttlMs).toBe(SKILLS_CACHE_HINT.ttlMs);
     expect(SKILLS_EXTENSION_ID).toBe("io.modelcontextprotocol/skills");
