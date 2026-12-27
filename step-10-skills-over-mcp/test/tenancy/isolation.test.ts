@@ -4,7 +4,17 @@ import { forTenant } from "../../src/db";
 import { BUSINESS_QUESTIONS, COMPARE_QUESTIONS, SALES_SUMMARY_GROUPINGS } from "../../src/sql";
 import { tenantKey } from "../../src/tenant";
 import { WIDGET_URIS } from "../../src/widgets";
-import { callTool, getPrompt, listPrompts, listResources, listTools, rawMcpPost, readResource } from "../helpers";
+import { SKILL_URIS } from "../../src/skills";
+import {
+  callTool,
+  getPrompt,
+  listPrompts,
+  listResources,
+  listTools,
+  rawMcpPost,
+  readResource,
+  withSkills,
+} from "../helpers";
 import { DEDICATED_FIXTURES } from "./fixture";
 import {
   A_POLICY_RULE,
@@ -39,7 +49,20 @@ beforeAll(async () => {
   expect(updated.isError).toBeFalsy();
   const read = await callTool("get_company_settings", {}, world.b.token);
   expect(read.isError).toBeFalsy();
+  // Both companies save a playbook, so each has a company-playbook skill
+  // for the other to try to reach. B's carries the Zephyr-B marker.
+  for (const [token, target] of [
+    [world.b.token, B_PLAYBOOK_TARGET],
+    [world.a.token, A_PLAYBOOK_TARGET],
+  ] as const) {
+    const saved = await callTool("update_company_playbook", { monthlyRevenueTarget: 4242, salesTargets: [target] }, token);
+    expect(saved.isError).toBeFalsy();
+  }
 });
+
+const A_PLAYBOOK_TARGET = "Alpha-A target: sell 100 cold storage boxes a month";
+const B_PLAYBOOK_TARGET = "Zephyr-B target: sell 300 freezer boxes a month";
+const PLAYBOOK_URI = SKILL_URIS["company-playbook"];
 
 afterAll(async () => {
   await tearDownWorld(world);
@@ -113,6 +136,9 @@ describe("every tool, called as company A with company B's identifiers smuggled 
     list_my_companies: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
     get_company_settings: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
     update_company_settings: [{ label: "names B's company", args: () => ({ currency: "EUR", ...smuggled() }) }],
+    update_company_playbook: [
+      { label: "names B's company", args: () => ({ salesTargets: [A_PLAYBOOK_TARGET], ...smuggled() }) },
+    ],
     invite_member: [{ label: "names B's company", args: () => ({ email: `intruder-${crypto.randomUUID()}@example.com`, ...smuggled() }) }],
     remove_member: [{ label: "B's admin by email", args: () => ({ email: world.b.email, ...smuggled() }) }],
     search_sales_policy: [
@@ -366,6 +392,12 @@ describe("resources and prompts: none exist to guess at, and guesses fail", () =
     `orders://${B_ORDER_IDS[0]}`,
     `postgres://${DEDICATED_FIXTURES.isolation}/orders`,
     "file:///etc/passwd",
+    // Ways to name B's playbook in a skill URI. The server serves only the
+    // one fixed playbook URI, and only with the caller's own company.
+    `skill://stockroom/${DEDICATED_FIXTURES.isolation}/company-playbook/SKILL.md`,
+    `skill://stockroom/company-playbook/SKILL.md?orgId=${DEDICATED_FIXTURES.isolation}`,
+    `skill://stockroom/company-playbook/${DEDICATED_FIXTURES.isolation}/SKILL.md`,
+    "skill://stockroom/company-playbook/references/terms.md",
   ];
 
   // From step 9 the only resources are the widget pages (src/widgets.ts).
@@ -393,5 +425,50 @@ describe("resources and prompts: none exist to guess at, and guesses fail", () =
 
   it("calling the server with no token, or a made-up one, is refused", async () => {
     expect((await rawMcpPost("not-a-real-token")).status).toBe(401);
+  });
+});
+
+// Each company's playbook skill is built from its own row, in its own
+// database (A shared, B dedicated). A must never get B's playbook through any
+// of the three ways a client reaches a skill: skills/list, skills/get and
+// resources/read.
+describe("skills: company A never sees company B's playbook", () => {
+  it("positive control: B's own skills list and read give B's playbook", async () => {
+    await withSkills(async (skills) => {
+      const { skills: listed } = await skills.list();
+      const playbook = listed.find((s) => s.uri === PLAYBOOK_URI);
+      expect(playbook, "B lists its playbook").toBeDefined();
+      const file = await skills.read(playbook!);
+      expect(file.text).toContain("Zephyr-B target");
+      expect(file.text).not.toContain("Alpha-A");
+    }, world.b.token);
+  });
+
+  it("skills/list: A lists its own playbook, and nothing in the listing is B's", async () => {
+    const listing = await withSkills((skills) => skills.list(), world.a.token);
+    expect(listing.skills.map((s) => s.uri)).toContain(PLAYBOOK_URI);
+    expect(listing.cacheScope).toBe("private");
+    expect(leaks(listing, world.bMarkers)).toEqual([]);
+  });
+
+  it("skills/get: A's playbook entry is A's own, never B's (different digests)", async () => {
+    const forA = await withSkills((skills) => skills.get(PLAYBOOK_URI), world.a.token);
+    const forB = await withSkills((skills) => skills.get(PLAYBOOK_URI), world.b.token);
+    expect(forA.cacheScope).toBe("private");
+    expect(forA.skill.resources).not.toEqual(forB.skill.resources);
+    expect(leaks(forA, world.bMarkers)).toEqual([]);
+  });
+
+  it("resources/read: A reading the playbook URI gets A's text only, verified against A's digest", async () => {
+    await withSkills(async (skills) => {
+      const { skill } = await skills.get(PLAYBOOK_URI);
+      const file = await skills.read(skill);
+      expect(file.verified).toBe(true);
+      expect(file.text).toContain("Alpha-A target");
+      expect(leaks(file.text, world.bMarkers)).toEqual([]);
+    }, world.a.token);
+    // And a plain resources/read, without the skills client's checks.
+    const raw = await readResource(PLAYBOOK_URI, world.a.token);
+    expect(leaks(raw, world.bMarkers)).toEqual([]);
   });
 });

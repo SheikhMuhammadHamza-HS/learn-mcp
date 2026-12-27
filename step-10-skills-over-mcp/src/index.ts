@@ -19,6 +19,7 @@ import { selectCompanyPage } from "./pages/select-company";
 import { forTenant, lookupTenantRoute, withDb } from "./db";
 import { requireAdmin, resolveTenant, type TenantContext } from "./tenant";
 import { companySettingsSchema, getSettings, updateSettings } from "./settings";
+import { companyPlaybookSchema, updatePlaybook } from "./playbook";
 import { workerEmbedder } from "./embed";
 import { EmbeddingError } from "./embeddings";
 import {
@@ -1081,6 +1082,65 @@ function createServer(caller: TenantContext | undefined) {
           },
         ],
         structuredContent: { settings },
+      };
+    },
+  );
+
+  server.registerTool(
+    "update_company_playbook",
+    {
+      title: "Update company playbook",
+      description:
+        "Save your own company's playbook: a monthly revenue target, up to 5 " +
+        "other sales targets, up to 10 product terms and up to 8 sign-off " +
+        "steps for large orders. Each item is one line of plain text, up to " +
+        "160 characters for a target and 200 for a term or step. Send only " +
+        "the fields to change: a list you send replaces the whole list, and " +
+        "monthlyRevenueTarget null clears the target. The server serves the " +
+        "saved playbook to your company only, as its company-playbook skill, " +
+        "so clients ask your users to approve the changed skill. " +
+        "Admin-only: a member who calls this gets a 403 error and nothing is changed.",
+      inputSchema: z
+        .object({
+          monthlyRevenueTarget: companyPlaybookSchema.shape.monthlyRevenueTarget.optional(),
+          salesTargets: companyPlaybookSchema.shape.salesTargets.optional(),
+          productTerms: companyPlaybookSchema.shape.productTerms.optional(),
+          signOffSteps: companyPlaybookSchema.shape.signOffSteps.optional(),
+        })
+        .refine(
+          (value) =>
+            value.monthlyRevenueTarget !== undefined ||
+            value.salesTargets !== undefined ||
+            value.productTerms !== undefined ||
+            value.signOffSteps !== undefined,
+          "Send at least one playbook field to change.",
+        ),
+      outputSchema: z.object({ playbook: companyPlaybookSchema }),
+      annotations: {
+        title: "Update company playbook",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ monthlyRevenueTarget, salesTargets, productTerms, signOffSteps }) => {
+      if (!caller) return noCallerError();
+      const denied = requireAdmin(caller, "update_company_playbook");
+      if (denied) return denied;
+      const playbook = await updatePlaybook(caller, { monthlyRevenueTarget, salesTargets, productTerms, signOffSteps });
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Saved. Monthly revenue target ${playbook.monthlyRevenueTarget ?? "not set"}; ` +
+              `${playbook.salesTargets.length} sales targets, ${playbook.productTerms.length} product terms, ` +
+              `${playbook.signOffSteps.length} sign-off steps. Your company's company-playbook skill now serves ` +
+              `this version, and clients will ask to approve it again.`,
+          },
+        ],
+        structuredContent: { playbook },
       };
     },
   );

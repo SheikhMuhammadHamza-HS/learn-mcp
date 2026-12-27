@@ -32,6 +32,7 @@ const validCalls: Record<string, Record<string, unknown>> = {
   list_my_companies: {},
   get_company_settings: {},
   update_company_settings: { currency: "EUR" },
+  update_company_playbook: { salesTargets: ["Membership check target"] },
   invite_member: { email: "someone@example.com" },
   remove_member: { email: "someone@example.com" },
   search_sales_policy: { question: "What is the discount limit for a new customer?" },
