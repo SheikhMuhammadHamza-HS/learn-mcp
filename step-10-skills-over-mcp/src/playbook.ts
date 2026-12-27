@@ -19,7 +19,10 @@ const playbookLine = (max: number, what: string) =>
     .trim()
     .min(1, `${what} can't be empty.`)
     .max(max, `${what} must be ${max} characters or fewer.`)
-    .regex(/^[^\p{Cc}]*$/u, `${what} must be one line of plain text, with no line breaks or control characters.`);
+    // Control characters are spelled out as ranges, not \p{Cc}: this pattern
+    // is published in the tool's JSON Schema, and not every client's regex
+    // engine reads Unicode property escapes.
+    .regex(/^[^\u0000-\u001F\u007F-\u009F]*$/, `${what} must be one line of plain text, with no line breaks or control characters.`);
 
 export const companyPlaybookSchema = z.object({
   monthlyRevenueTarget: z
