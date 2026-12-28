@@ -150,7 +150,7 @@ Every attempt in the table above failed, as required: no marker of company B rea
 
 ## Deployed test (prompt 8)
 
-> Step 10 note: this section records the step 7 deploy (`learn-mcp-step-07`). Step 10 runs on its own Worker (`learn-mcp-step-10`), D1 (`learn-mcp-step-10-auth`), KV (`learn-mcp-step-10-settings`), Hyperdrive configs and Neon `step-10` branches, so this deployed test has to be repeated against `learn-mcp-step-10` once it is deployed.
+> Step 11 note: this section records the step 7 deploy (`learn-mcp-step-07`). Step 11 runs on its own Worker (`learn-mcp-step-11`), D1 (`learn-mcp-step-11-auth`), KV (`learn-mcp-step-11-settings`) and `UserState` Durable Object, but it reuses step 10's two Hyperdrive configs, and so step 10's Neon branches, because of the free plan's Hyperdrive limit. The `step-11` Neon branches are for local work only. The hand-run test below has not been repeated against `learn-mcp-step-11`; for this step, the automated tenancy suites, including the four draft tools, passed before the deploy.
 
 Deployed as `learn-mcp-step-07` at `https://learn-mcp-step-07.hamza-mcp.workers.dev` (secret `BETTER_AUTH_SECRET` set with `wrangler secret put`, auth migrations already on the remote D1, Hyperdrive and KV bindings from `wrangler.jsonc`). Tested by hand on 2026-12-22 with Claude and ChatGPT, using three real sign-ups on the deployed server.
 
