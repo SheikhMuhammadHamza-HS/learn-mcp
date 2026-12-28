@@ -11,6 +11,16 @@ export type UserStateOwner = Pick<TenantContext, "orgId" | "userId">;
  */
 export class UserStateOwnerError extends Error {}
 
+// The write rate limit: at most WRITE_LIMIT write-tool calls per user (in
+// one company) in any WRITE_WINDOW_MS, a sliding window.
+export const WRITE_LIMIT = 20;
+export const WRITE_WINDOW_MS = 60_000;
+
+export type WriteSlotResult =
+  | { allowed: true; remaining: number }
+  /** retryAfterSeconds: when the oldest call in the window drops out and a slot frees up. */
+  | { allowed: false; retryAfterSeconds: number; retryAt: number };
+
 // The same caps create_order has, so a draft that fits here also fits there.
 export const MAX_DRAFT_LINES = 50;
 export const MAX_LINE_QUANTITY = 1000;
@@ -116,7 +126,12 @@ export class UserState extends DurableObject<Env> {
            id integer primary key check (id = 1),
            pending_order_id integer,
            last_order text
-         );`,
+         );
+         create table if not exists write_calls (
+           id integer primary key autoincrement,
+           at integer not null
+         );
+         create index if not exists write_calls_at on write_calls (at);`,
       );
     });
   }
@@ -149,6 +164,32 @@ export class UserState extends DurableObject<Env> {
       throw new UserStateOwnerError("This state object belongs to a different user or company.");
     }
     return { orgId: stored.org_id, userId: stored.user_id };
+  }
+
+  /**
+   * Takes one write slot, or says when the next one frees up. Called at the
+   * start of every write tool. One synchronous step: it deletes calls older
+   * than the window itself (nothing else cleans this table), counts what is
+   * left and records this call, with no await in between, so even calls
+   * that arrive at the same moment can never pass the limit together.
+   * `now` is only passed by tests; the object's own clock is used otherwise.
+   */
+  takeWriteSlot(owner: UserStateOwner, now: number = Date.now()): WriteSlotResult {
+    this.ensureOwner(owner);
+    return this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec("delete from write_calls where at <= ?", now - WRITE_WINDOW_MS);
+      const { count, oldest } = sql
+        .exec<{ count: number; oldest: number | null }>("select count(*) as count, min(at) as oldest from write_calls")
+        .one();
+      if (count >= WRITE_LIMIT) {
+        // The oldest call leaves the window at oldest + window; never say 0 seconds.
+        const retryAt = (oldest as number) + WRITE_WINDOW_MS;
+        return { allowed: false as const, retryAfterSeconds: Math.max(1, Math.ceil((retryAt - now) / 1000)), retryAt };
+      }
+      sql.exec("insert into write_calls (at) values (?)", now);
+      return { allowed: true as const, remaining: WRITE_LIMIT - count - 1 };
+    });
   }
 
   /** The draft, any submit in progress and the last order a submit saved. */

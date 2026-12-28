@@ -49,7 +49,14 @@ import {
   runBusinessQuestion,
   runFlatQuestion,
 } from "./sql";
-import { MAX_DRAFT_LINES, MAX_LINE_QUANTITY, userStateFor, type DraftView } from "./user-state";
+import {
+  MAX_DRAFT_LINES,
+  MAX_LINE_QUANTITY,
+  WRITE_LIMIT,
+  userStateFor,
+  type DraftView,
+  type WriteSlotResult,
+} from "./user-state";
 import { submitDraft, type SubmitOutcome } from "./drafts";
 
 // Workers finds a Durable Object class by its export from the main module.
@@ -66,6 +73,41 @@ function noCallerError(): CallToolResult {
       {
         type: "text",
         text: "This request has no verified signed-in caller attached. Reconnect and sign in again.",
+      },
+    ],
+  };
+}
+
+/**
+ * The per-user write rate limit, checked first thing in every write tool
+ * (every tool with readOnlyHint false). Takes a slot in the caller's own
+ * UserState object; when none is left, returns a recoverable error that
+ * says nothing was done and exactly when to try again. If the object
+ * can't be reached the call is refused too (fail closed), because a limit
+ * that switches off whenever its store is slow isn't a limit.
+ */
+async function writeLimitReached(caller: TenantContext): Promise<CallToolResult | undefined> {
+  let slot: WriteSlotResult;
+  try {
+    slot = await userStateFor(caller).takeWriteSlot(caller);
+  } catch (error) {
+    console.error("rate limit check failed:", error);
+    return {
+      isError: true,
+      content: [{ type: "text", text: "Could not check your rate limit just now, so nothing was done. Try again in a few seconds." }],
+    };
+  }
+  if (slot.allowed) return undefined;
+  const at = new Date(slot.retryAt).toISOString().slice(11, 19);
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text:
+          `Rate limit reached: at most ${WRITE_LIMIT} write actions per minute for your account. Nothing was done by this call. ` +
+          `Wait ${slot.retryAfterSeconds} second(s) (until ${at} UTC), then make this same call again. ` +
+          "Read-only tools such as view_draft and list_orders still work in the meantime.",
       },
     ],
   };
@@ -604,6 +646,8 @@ function createServer(caller: TenantContext | undefined) {
     },
     async ({ customerId, orderDate, items }) => {
       if (!caller) return noCallerError();
+      const limited = await writeLimitReached(caller);
+      if (limited) return limited;
       let result;
       try {
         result = await forTenant(caller, (client) => createOrder(client, caller.orgId, { customerId, orderDate, items }));
@@ -782,6 +826,8 @@ function createServer(caller: TenantContext | undefined) {
     },
     async ({ customerId, orderDate, items }) => {
       if (!caller) return noCallerError();
+      const limited = await writeLimitReached(caller);
+      if (limited) return limited;
       try {
         const state = userStateFor(caller);
         const result = await state.addToDraft(caller, { customerId, orderDate, items }, Date.now());
@@ -848,6 +894,8 @@ function createServer(caller: TenantContext | undefined) {
     },
     async () => {
       if (!caller) return noCallerError();
+      const limited = await writeLimitReached(caller);
+      if (limited) return limited;
       try {
         const result = await userStateFor(caller).clearDraft(caller);
         if (!result.ok) return submitPendingError(result.pendingOrderId);
@@ -889,6 +937,8 @@ function createServer(caller: TenantContext | undefined) {
     },
     async () => {
       if (!caller) return noCallerError();
+      const limited = await writeLimitReached(caller);
+      if (limited) return limited;
       const state = userStateFor(caller);
       let outcome: SubmitOutcome;
       try {
@@ -1235,6 +1285,8 @@ function createServer(caller: TenantContext | undefined) {
     },
     async ({ documentId, content }) => {
       if (!caller) return noCallerError();
+      const limited = await writeLimitReached(caller);
+      if (limited) return limited;
       // Before any work, so a member never spends an embedding call.
       const denied = requireAdmin(caller, "add_policy_document");
       if (denied) return denied;
@@ -1413,6 +1465,8 @@ function createServer(caller: TenantContext | undefined) {
     },
     async ({ currency, fiscalYearStartMonth, salesThreshold }) => {
       if (!caller) return noCallerError();
+      const limited = await writeLimitReached(caller);
+      if (limited) return limited;
       const denied = requireAdmin(caller, "update_company_settings");
       if (denied) return denied;
       const settings = await updateSettings(caller, { currency, fiscalYearStartMonth, salesThreshold });
@@ -1470,6 +1524,8 @@ function createServer(caller: TenantContext | undefined) {
     },
     async ({ monthlyRevenueTarget, salesTargets, productTerms, signOffSteps }) => {
       if (!caller) return noCallerError();
+      const limited = await writeLimitReached(caller);
+      if (limited) return limited;
       const denied = requireAdmin(caller, "update_company_playbook");
       if (denied) return denied;
       const playbook = await updatePlaybook(caller, { monthlyRevenueTarget, salesTargets, productTerms, signOffSteps });
@@ -1521,6 +1577,8 @@ function createServer(caller: TenantContext | undefined) {
     },
     async ({ email, role }) => {
       if (!caller) return noCallerError();
+      const limited = await writeLimitReached(caller);
+      if (limited) return limited;
       const denied = requireAdmin(caller, "invite_member");
       if (denied) return denied;
       const result = await inviteMember(caller, email, role);
@@ -1571,6 +1629,8 @@ function createServer(caller: TenantContext | undefined) {
     },
     async ({ email }) => {
       if (!caller) return noCallerError();
+      const limited = await writeLimitReached(caller);
+      if (limited) return limited;
       const denied = requireAdmin(caller, "remove_member");
       if (denied) return denied;
       const result = await removeMember(caller, email);
