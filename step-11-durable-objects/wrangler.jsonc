@@ -78,4 +78,23 @@
 			"id": "75d1893f2a6d4c5ca42223f6e35033c2",
 		},
 	],
+	// Per-user state (src/user-state.ts): one object per signed-in user per
+	// company, named org:<orgId>:user:<userId> by userStateFor(). It lives in
+	// this same Worker as /mcp, and tools reach it through this binding.
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "USER_STATE",
+				"class_name": "UserState",
+			},
+		],
+	},
+	// Creates the UserState class with SQLite storage. Migration tags are a
+	// history: never edit or remove an applied one, only add new ones.
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": ["UserState"],
+		},
+	],
 }

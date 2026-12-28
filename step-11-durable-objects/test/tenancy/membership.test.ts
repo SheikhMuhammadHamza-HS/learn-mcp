@@ -4,6 +4,7 @@ import { lookupTenantRoute } from "../../src/db";
 import { acceptInvitation } from "../../src/members";
 import { BUSINESS_QUESTIONS, COMPARE_QUESTIONS, SALES_SUMMARY_GROUPINGS } from "../../src/sql";
 import { resolveTenant } from "../../src/tenant";
+import { userStateFor } from "../../src/user-state";
 import { callTool, connectAsCompany, fetchFromWorker, listTools, rawMcpPost, type TestAccount } from "../helpers";
 import { DEDICATED_FIXTURES } from "./fixture";
 import { buildWorld, resultText, type World } from "./world";
@@ -38,6 +39,10 @@ const validCalls: Record<string, Record<string, unknown>> = {
   search_sales_policy: { question: "What is the discount limit for a new customer?" },
   find_products: { need: "something for writing on paper" },
   add_policy_document: { documentId: "membership-check", content: "# Check\n1. A rule." },
+  add_to_draft: { items: [{ productId: 1, quantity: 1 }] },
+  view_draft: {},
+  submit_draft: {},
+  clear_draft: {},
 };
 
 /**
@@ -130,6 +135,18 @@ describe("access after removal", () => {
     expect(resultText(denied)).toContain("403");
   });
 
+  // A's draft in B lives in the object org:<B>:user:<A>. Built while A is a
+  // member, so the checks after removal can prove none of the four draft
+  // tools reached it.
+  const DRAFT_IN_B = { customerId: 42, orderDate: "2026-06-19", items: [{ productId: 4, quantity: 2 }] };
+
+  it("while a member, A can build a draft in B", async () => {
+    const added = await callTool("add_to_draft", DRAFT_IN_B, memberInB.token);
+    expect(added.isError).toBeFalsy();
+    const viewed = await callTool("view_draft", {}, memberInB.token);
+    expect(viewed.structuredContent).toMatchObject({ customerId: 42, orderDate: "2026-06-19", items: DRAFT_IN_B.items });
+  });
+
   it("B's admin removes A", async () => {
     const removed = await callTool("remove_member", { email: world.a.email }, world.b.token);
     expect(removed.isError).toBeFalsy();
@@ -147,6 +164,28 @@ describe("access after removal", () => {
     for (const tool of Object.keys(validCalls)) {
       expect(await succeeded(tool, memberInB.token), tool).toBe(false);
     }
+  });
+
+  it("the removed member's draft tools read nothing and changed nothing in B", async () => {
+    for (const tool of ["view_draft", "add_to_draft", "clear_draft", "submit_draft"]) {
+      let result: Awaited<ReturnType<typeof callTool>> | undefined;
+      try {
+        result = await callTool(tool, validCalls[tool], memberInB.token);
+      } catch {
+        result = undefined; // refused at the HTTP layer (403): nothing came back at all
+      }
+      if (result) {
+        expect(result.isError, tool).toBe(true);
+        expect(result.structuredContent, tool).toBeUndefined();
+      }
+    }
+    // Straight from the object: the draft is exactly as A left it, and no
+    // submit was started, so no order was made from it either.
+    const owner = { orgId: world.b.orgId, userId: world.a.userId };
+    const view = await userStateFor(owner).getDraft(owner);
+    expect(view.draft).toMatchObject(DRAFT_IN_B);
+    expect(view.pendingOrderId).toBeNull();
+    expect(view.lastOrder).toBeNull();
   });
 
   it("A cannot connect as B again, and the old invitation cannot be replayed", async () => {

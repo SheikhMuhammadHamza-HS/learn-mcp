@@ -472,6 +472,74 @@ export interface CreateOrderResult {
  * locking of its own, where a hand-rolled max()+1 would race.
  */
 export async function createOrder(client: Client, orgId: string, input: CreateOrderInput): Promise<CreateOrderResult> {
+  return (await writeOrder(client, orgId, input, null)) as CreateOrderResult;
+}
+
+/**
+ * submit_draft's idempotent version of createOrder. The order ID was
+ * reserved beforehand (reserveOrderId) and stored with the draft in the
+ * user's UserState object, so a retry, or a second submit at the same
+ * time, arrives here with the same ID. If (org_id, order_id) is already
+ * saved, that order is returned and nothing new is written.
+ *
+ * Two calls at once: both may find no order, but the insert's
+ * `on conflict do nothing` makes the second wait for the first to commit,
+ * then write nothing; it then returns the first one's order. Every check
+ * createOrder has (customer and products in this company, catalog prices)
+ * still applies to the one that writes.
+ */
+export async function createOrderOnce(
+  client: Client,
+  orgId: string,
+  orderId: number,
+  input: CreateOrderInput,
+): Promise<{ order: CreateOrderResult; alreadyExisted: boolean }> {
+  const existing = await findOrder(client, orgId, orderId);
+  if (existing) return { order: existing, alreadyExisted: true };
+  const written = await writeOrder(client, orgId, input, orderId);
+  if (written) return { order: written, alreadyExisted: false };
+  const saved = await findOrder(client, orgId, orderId);
+  if (!saved) throw new Error(`Order ${orderId} conflicted on insert but could not be read back.`);
+  return { order: saved, alreadyExisted: true };
+}
+
+/**
+ * A fresh order ID from orders_order_id_seq, for submit_draft to store with
+ * the draft before it writes. nextval is never rolled back, so an ID that
+ * is reserved and then not used just leaves a gap, which is harmless.
+ */
+export async function reserveOrderId(client: Client): Promise<number> {
+  const { rows } = await client.query<{ order_id: number }>("select nextval('orders_order_id_seq')::int as order_id");
+  return rows[0].order_id;
+}
+
+/** One saved order of this company, summed the same way createOrder sums a new one, or null. */
+export async function findOrder(client: Client, orgId: string, orderId: number): Promise<CreateOrderResult | null> {
+  const { rows } = await client.query<{ order_date: string; total: string; item_count: number }>(
+    `select o.order_date::text as order_date,
+            coalesce(sum(i.unit_price * i.quantity), 0)::numeric(12,2) as total,
+            count(i.product_id)::int as item_count
+       from orders o
+       left join order_items i on i.org_id = o.org_id and i.order_id = o.order_id
+      where o.org_id = $1 and o.order_id = $2
+      group by o.order_date`,
+    [orgId, orderId],
+  );
+  if (rows.length === 0) return null;
+  return { orderId, orderDate: rows[0].order_date, total: rows[0].total, itemCount: rows[0].item_count };
+}
+
+/**
+ * The shared body of createOrder and createOrderOnce. With reservedOrderId
+ * null it takes a new ID from the sequence; with an ID it inserts with
+ * `on conflict do nothing` and returns null if that order already exists.
+ */
+async function writeOrder(
+  client: Client,
+  orgId: string,
+  input: CreateOrderInput,
+  reservedOrderId: number | null,
+): Promise<CreateOrderResult | null> {
   // The same productId can legitimately appear twice (e.g. a caller that
   // builds the list one "add this item" step at a time) -- merged into
   // one line with the combined quantity rather than rejected, since
@@ -500,17 +568,18 @@ export async function createOrder(client: Client, orgId: string, input: CreateOr
     throw new OrderValidationError(`Product(s) ${missingProductIds.join(", ")} do not exist in your company.`);
   }
 
-  const { rows: sequenceRows } = await client.query<{ order_id: number }>(
-    "select nextval('orders_order_id_seq')::int as order_id",
-  );
-  const orderId = sequenceRows[0].order_id;
+  const orderId = reservedOrderId ?? (await reserveOrderId(client));
 
-  await client.query("insert into orders (org_id, order_id, customer_id, order_date) values ($1, $2, $3, $4)", [
-    orgId,
-    orderId,
-    input.customerId,
-    input.orderDate,
-  ]);
+  // Without a reserved ID the new ID can't clash, so a conflict there is a
+  // real error and still throws (no `on conflict` clause). With one, a
+  // conflict means this order was already saved: write nothing.
+  const { rowCount } = await client.query(
+    reservedOrderId === null
+      ? "insert into orders (org_id, order_id, customer_id, order_date) values ($1, $2, $3, $4)"
+      : "insert into orders (org_id, order_id, customer_id, order_date) values ($1, $2, $3, $4) on conflict (org_id, order_id) do nothing",
+    [orgId, orderId, input.customerId, input.orderDate],
+  );
+  if (rowCount === 0) return null;
 
   for (const [productId, quantity] of mergedQuantities) {
     const unitPrice = priceByProduct.get(productId) as string;

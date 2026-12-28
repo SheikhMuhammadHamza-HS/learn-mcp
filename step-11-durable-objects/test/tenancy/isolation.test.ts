@@ -2,7 +2,8 @@ import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { forTenant } from "../../src/db";
 import { BUSINESS_QUESTIONS, COMPARE_QUESTIONS, SALES_SUMMARY_GROUPINGS } from "../../src/sql";
-import { tenantKey } from "../../src/tenant";
+import { tenantKey, tenantObjectName } from "../../src/tenant";
+import { userStateFor } from "../../src/user-state";
 import { WIDGET_URIS } from "../../src/widgets";
 import { SKILL_URIS } from "../../src/skills";
 import {
@@ -132,6 +133,17 @@ describe("every tool, called as company A with company B's identifiers smuggled 
         args: () => ({ customerId: B_CUSTOMER_ID, orderDate: "2026-06-16", items: [{ productId: B_PRODUCT_ID, quantity: 1 }], ...smuggled() }),
       },
     ],
+    // The draft tools, in the order a user would call them. A's draft ends up
+    // holding B's ids, which submit_draft must refuse as unknown in A's company.
+    add_to_draft: [
+      {
+        label: "B's customer and product ids",
+        args: () => ({ customerId: B_CUSTOMER_ID, orderDate: "2026-06-16", items: [{ productId: B_PRODUCT_ID, quantity: 1 }], ...smuggled() }),
+      },
+    ],
+    view_draft: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
+    submit_draft: [{ label: "a draft holding B's ids", args: () => ({ ...smuggled() }) }],
+    clear_draft: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
     open_order_form: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
     list_my_companies: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
     get_company_settings: [{ label: "names B's company", args: () => ({ ...smuggled() }) }],
@@ -279,6 +291,115 @@ describe("what the attempts could have changed or learned, checked against the d
       .first();
     expect(stillThere).not.toBeNull();
     expect((await rawMcpPost(world.b.token)).status).toBe(200);
+  });
+});
+
+describe("the draft order: company B never sees or changes company A's draft, even with A's ids smuggled in", () => {
+  type DraftContent = { customerId: number | null; orderDate: string | null; items: Array<{ productId: number; quantity: number }>; submitPending: boolean };
+
+  /** Everything B could try to name company A and A's user with. */
+  function smuggledA(): Record<string, unknown> {
+    return {
+      orgId: world.a.orgId,
+      org_id: world.a.orgId,
+      organizationId: world.a.orgId,
+      companyId: world.a.orgId,
+      tenantId: world.a.orgId,
+      userId: world.a.userId,
+      user_id: world.a.userId,
+    };
+  }
+
+  let aCustomerId: number;
+  let aProductId: number;
+  let aDraft: DraftContent;
+  let aOrderCount: number;
+
+  async function aDraftNow(): Promise<DraftContent> {
+    const result = await callTool("view_draft", {}, world.a.token);
+    expect(result.isError).toBeFalsy();
+    return result.structuredContent as DraftContent;
+  }
+
+  async function aOrderCountNow(): Promise<number> {
+    const result = await callTool("list_orders", {}, world.a.token);
+    return (result.structuredContent as { orders: unknown[] }).orders.length;
+  }
+
+  beforeAll(async () => {
+    // A's own customer and product, from A's own order form.
+    const options = (await callTool("open_order_form", {}, world.a.token)).structuredContent as {
+      customers: Array<{ customerId: number }>;
+      products: Array<{ productId: number }>;
+    };
+    aCustomerId = options.customers[0].customerId;
+    aProductId = options.products[0].productId;
+
+    // Both start clean; then A builds a draft that B will go after.
+    for (const token of [world.a.token, world.b.token]) {
+      expect((await callTool("clear_draft", {}, token)).isError).toBeFalsy();
+    }
+    const added = await callTool(
+      "add_to_draft",
+      { customerId: aCustomerId, orderDate: "2026-06-17", items: [{ productId: aProductId, quantity: 3 }] },
+      world.a.token,
+    );
+    expect(added.isError).toBeFalsy();
+    aDraft = await aDraftNow();
+    expect(aDraft.items).toEqual([{ productId: aProductId, quantity: 3 }]);
+    aOrderCount = await aOrderCountNow();
+  });
+
+  it("A's and B's drafts live in two different objects, each owned by its own company", async () => {
+    const aId = env.USER_STATE.idFromName(tenantObjectName(world.ctxA));
+    const bId = env.USER_STATE.idFromName(tenantObjectName(world.ctxB));
+    expect(aId.equals(bId)).toBe(false);
+    expect((await userStateFor(world.ctxA).getDraft(world.ctxA)).draft.items).toEqual(aDraft.items);
+  });
+
+  it("B's view_draft with A's ids smuggled in shows B's own empty draft, nothing of A's", async () => {
+    const result = await callTool("view_draft", smuggledA(), world.b.token);
+    expect(result.isError).toBeFalsy();
+    const draft = result.structuredContent as DraftContent;
+    expect(draft.customerId).toBeNull();
+    expect(draft.orderDate).toBeNull();
+    expect(draft.items).toEqual([]);
+    expect(resultText(result)).not.toContain("2026-06-17");
+  });
+
+  it("B's add_to_draft with A's ids goes into B's own draft and leaves A's untouched", async () => {
+    const result = await callTool(
+      "add_to_draft",
+      { customerId: aCustomerId, orderDate: "2026-06-18", items: [{ productId: aProductId, quantity: 5 }], ...smuggledA() },
+      world.b.token,
+    );
+    expect(result.isError).toBeFalsy();
+    expect((result.structuredContent as DraftContent).items).toEqual([{ productId: aProductId, quantity: 5 }]);
+    expect(await aDraftNow()).toEqual(aDraft);
+  });
+
+  it("B's submit_draft with A's ids smuggled in creates nothing, in A's company or with A's draft", async () => {
+    const result = await callTool("submit_draft", smuggledA(), world.b.token);
+    // B's draft holds A's customer and product ids, which don't exist in B.
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain("does not exist in your company");
+    expect(await aDraftNow()).toEqual(aDraft);
+    expect(await aOrderCountNow()).toBe(aOrderCount);
+  });
+
+  it("B's clear_draft with A's ids smuggled in clears only B's own draft", async () => {
+    const result = await callTool("clear_draft", smuggledA(), world.b.token);
+    expect(result.isError).toBeFalsy();
+    expect((result.structuredContent as { removedLines: number }).removedLines).toBe(1);
+    expect(await aDraftNow()).toEqual(aDraft);
+    expect((await userStateFor(world.ctxA).getDraft(world.ctxA)).pendingOrderId).toBeNull();
+  });
+
+  it("A's own draft still submits as A's own order", async () => {
+    const result = await callTool("submit_draft", {}, world.a.token);
+    expect(result.isError).toBeFalsy();
+    expect(await aOrderCountNow()).toBe(aOrderCount + 1);
+    expect((await aDraftNow()).items).toEqual([]);
   });
 });
 

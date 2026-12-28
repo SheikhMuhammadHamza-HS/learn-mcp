@@ -37,6 +37,7 @@ import {
   SALES_SUMMARY_GROUPINGS,
   compareResults,
   createOrder,
+  createOrderOnce,
   describeSchema,
   formatDesignComparison,
   formatQuestionResult,
@@ -44,9 +45,15 @@ import {
   listOrderFormOptions,
   listOrders,
   OrderValidationError,
+  reserveOrderId,
   runBusinessQuestion,
   runFlatQuestion,
 } from "./sql";
+import { MAX_DRAFT_LINES, MAX_LINE_QUANTITY, userStateFor, type DraftView } from "./user-state";
+import { submitDraft, type SubmitOutcome } from "./drafts";
+
+// Workers finds a Durable Object class by its export from the main module.
+export { UserState } from "./user-state";
 
 // Every tool handler below runs behind requireMcpAuth, which always
 // supplies a caller for a real request (see createServer's own doc
@@ -625,6 +632,339 @@ function createServer(caller: TenantContext | undefined) {
         ],
         structuredContent: result,
       };
+    },
+  );
+
+  // --- The draft order: built over several calls, kept in the user's own
+  // UserState Durable Object (never in this Worker's memory), and turned into
+  // a real order in Neon only by submit_draft. The object is always the
+  // verified caller's: userStateFor() names it from the token's company and
+  // user, and no tool here takes a company, user or object name as input.
+
+  const draftItemSchema = z.object({
+    productId: z.number().int().positive().describe("An existing product id in your own company."),
+    quantity: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_LINE_QUANTITY)
+      .describe(`How many units to add (1-${MAX_LINE_QUANTITY}). Added to the quantity already in the draft for this product.`),
+  });
+
+  const draftOutputSchema = z.object({
+    customerId: z.number().int().nullable().describe("The draft's customer id, or null if not set yet."),
+    orderDate: z.string().nullable().describe("The draft's order date (YYYY-MM-DD), or null if not set yet."),
+    items: z
+      .array(z.object({ productId: z.number().int(), quantity: z.number().int() }))
+      .describe("The draft's lines, one per product."),
+    submitPending: z.boolean().describe("True while a submit_draft call is finishing this draft; it can't be changed until then."),
+    lastOrderId: z.number().int().nullable().describe("The last order submit_draft created from a draft, or null."),
+  });
+
+  const savedOrderSchema = z.object({
+    orderId: z.number().int(),
+    orderDate: z.string(),
+    total: z.string(),
+    itemCount: z.number().int(),
+  });
+
+  function draftContent(view: DraftView) {
+    return {
+      customerId: view.draft.customerId,
+      orderDate: view.draft.orderDate,
+      items: view.draft.items,
+      submitPending: view.pendingOrderId !== null,
+      lastOrderId: view.lastOrder?.orderId ?? null,
+    };
+  }
+
+  function describeDraft(view: DraftView): string {
+    const { draft } = view;
+    if (draft.items.length === 0 && draft.customerId === null && draft.orderDate === null) {
+      return "Your draft order is empty.";
+    }
+    const lines = draft.items.map((item) => `product ${item.productId} x ${item.quantity}`).join(", ") || "no lines yet";
+    const pending = view.pendingOrderId !== null ? " A submit is still finishing it: call submit_draft again." : "";
+    return `Draft order: customer ${draft.customerId ?? "not set"}, date ${draft.orderDate ?? "not set"}, ${lines}.${pending}`;
+  }
+
+  function submitPendingError(orderId: number): CallToolResult {
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text:
+            `The draft can't be changed now: a submit (order #${orderId}) is still finishing it. ` +
+            "Call submit_draft again to finish that order, then start a new draft.",
+        },
+      ],
+    };
+  }
+
+  // The object could not be reached, or refused the caller. The real error
+  // goes to the log only.
+  function draftStoreFailed(toolName: string, error: unknown): CallToolResult {
+    console.error(`${toolName} failed:`, error);
+    return {
+      isError: true,
+      content: [{ type: "text", text: "Your draft could not be reached just now. Nothing was changed; try again in a moment." }],
+    };
+  }
+
+  // add_to_draft can fail after its write landed (for example, while reading
+  // the draft back), and adding again would add the quantities twice. So the
+  // model is told to look before it retries.
+  function addToDraftFailed(error: unknown): CallToolResult {
+    console.error("add_to_draft failed:", error);
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text:
+            "Could not confirm the change to your draft: it may or may not have been applied. " +
+            "Call view_draft first, and only add what is missing, so no line is added twice.",
+        },
+      ],
+    };
+  }
+
+  // clear_draft can fail after the draft was already deleted (for example,
+  // if the answer is lost on the way back), so the model is told to look
+  // before it tells the user anything or clears again.
+  function clearDraftFailed(error: unknown): CallToolResult {
+    console.error("clear_draft failed:", error);
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text:
+            "Could not confirm that your draft was cleared: it may or may not have been. " +
+            "Call view_draft first to see what is still in it before trying again.",
+        },
+      ],
+    };
+  }
+
+  server.registerTool(
+    "add_to_draft",
+    {
+      title: "Add to the draft order",
+      description:
+        "Build an order over several messages: set the draft's customer and order date, and add product lines, " +
+        "in any order and over any number of calls. Adding a product already in the draft adds to its quantity. " +
+        "The draft belongs to the signed-in user in their own company and is kept between messages and " +
+        "conversations. Nothing is ordered until submit_draft. Use view_draft to show it and clear_draft to " +
+        "start over. Use create_order instead when the user gives the whole order at once.",
+      inputSchema: z
+        .object({
+          customerId: z.number().int().positive().optional().describe("Set (or change) the draft's customer: an existing customer id in your own company."),
+          orderDate: calendarDateSchema.optional().describe("Set (or change) the draft's order date (YYYY-MM-DD)."),
+          items: z
+            .array(draftItemSchema)
+            .max(MAX_DRAFT_LINES)
+            .optional()
+            .describe(`Lines to add (up to ${MAX_DRAFT_LINES} per call, and ${MAX_DRAFT_LINES} different products per draft).`),
+        })
+        .refine((input) => input.customerId !== undefined || input.orderDate !== undefined || (input.items?.length ?? 0) > 0, {
+          message: "Give at least one of customerId, orderDate or items.",
+        }),
+      outputSchema: draftOutputSchema,
+      annotations: {
+        title: "Add to the draft order",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ customerId, orderDate, items }) => {
+      if (!caller) return noCallerError();
+      try {
+        const state = userStateFor(caller);
+        const result = await state.addToDraft(caller, { customerId, orderDate, items }, Date.now());
+        if (!result.ok) {
+          if (result.reason === "submit_pending") return submitPendingError(result.pendingOrderId);
+          return { isError: true, content: [{ type: "text", text: result.message }] };
+        }
+        const view = await state.getDraft(caller);
+        return { content: [{ type: "text", text: describeDraft(view) }], structuredContent: draftContent(view) };
+      } catch (error) {
+        return addToDraftFailed(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "view_draft",
+    {
+      title: "View the draft order",
+      description:
+        "Show the signed-in user's draft order: its customer, order date and lines, whether a submit is still " +
+        "finishing it, and the last order submit_draft created. Read-only. The customer and product ids are " +
+        "checked against the company's data only when the draft is submitted.",
+      inputSchema: z.object({}),
+      outputSchema: draftOutputSchema,
+      annotations: {
+        title: "View the draft order",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      if (!caller) return noCallerError();
+      try {
+        const view = await userStateFor(caller).getDraft(caller);
+        return { content: [{ type: "text", text: describeDraft(view) }], structuredContent: draftContent(view) };
+      } catch (error) {
+        return draftStoreFailed("view_draft", error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "clear_draft",
+    {
+      title: "Clear the draft order",
+      description:
+        "Delete the signed-in user's draft order: its customer, date and every line. It can't be undone, so " +
+        "confirm with the user first. Orders already created are not touched. Refused while a submit is still " +
+        "finishing the draft.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        removedLines: z.number().int().describe("How many lines the draft had before it was cleared."),
+      }),
+      annotations: {
+        title: "Clear the draft order",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      if (!caller) return noCallerError();
+      try {
+        const result = await userStateFor(caller).clearDraft(caller);
+        if (!result.ok) return submitPendingError(result.pendingOrderId);
+        return {
+          content: [{ type: "text", text: `Cleared your draft order (${result.removedLines} line(s) removed).` }],
+          structuredContent: { removedLines: result.removedLines },
+        };
+      } catch (error) {
+        return clearDraftFailed(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "submit_draft",
+    {
+      title: "Submit the draft order",
+      description:
+        "Turn the signed-in user's draft order into a real order in their company, with the same checks and " +
+        "catalog prices as create_order, then clear the draft. Needs a customer, an order date and at least one " +
+        "line. Safe to call again: if a submit was interrupted, or two run at once, the same draft still gives " +
+        "exactly one order, and the result says when it was already saved. If the draft is empty, nothing is " +
+        "created and the result names the last order instead.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        status: z
+          .enum(["created", "already_saved"])
+          .describe("created: this call saved the order. already_saved: an earlier submit of this same draft saved it; nothing new was written."),
+        order: savedOrderSchema.describe("The order this draft became."),
+      }),
+      annotations: {
+        title: "Submit the draft order",
+        readOnlyHint: false,
+        destructiveHint: false,
+        // Calling it again never makes a second order from the same draft.
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      if (!caller) return noCallerError();
+      const state = userStateFor(caller);
+      let outcome: SubmitOutcome;
+      try {
+        outcome = await submitDraft(
+          {
+            getDraft: () => state.getDraft(caller),
+            claimSubmit: (reservedOrderId) => state.claimSubmit(caller, reservedOrderId),
+            completeSubmit: (orderId, order) => state.completeSubmit(caller, orderId, order),
+            releaseSubmit: (orderId) => state.releaseSubmit(caller, orderId),
+          },
+          {
+            reserveOrderId: () => forTenant(caller, (client) => reserveOrderId(client)),
+            saveOrder: (orderId, snapshot) =>
+              forTenant(caller, (client) => createOrderOnce(client, caller.orgId, orderId, snapshot)),
+          },
+        );
+      } catch (error) {
+        // Same rule as create_order: only our own validation messages reach
+        // the model. If the order was reserved, it stays pending, so calling
+        // submit_draft again finishes this same order rather than a new one.
+        console.error("submit_draft failed:", error);
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: "Could not finish submitting the draft. Call submit_draft again: it will finish this same order, never a second one.",
+            },
+          ],
+        };
+      }
+
+      switch (outcome.kind) {
+        case "empty":
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: outcome.lastOrder
+                  ? `Nothing new was created: your draft is empty. The last order submitted from a draft is #${outcome.lastOrder.orderId} (${outcome.lastOrder.orderDate}, total ${outcome.lastOrder.total}).`
+                  : "Nothing new was created: your draft is empty. Add lines with add_to_draft first.",
+              },
+            ],
+          };
+        case "incomplete":
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: `Nothing was created: the draft still needs ${outcome.missing.join(" and ")}. Set it with add_to_draft, then submit again.`,
+              },
+            ],
+          };
+        case "invalid":
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: `Nothing was created: ${outcome.message} The draft is kept; fix it with add_to_draft or clear_draft, then submit again.`,
+              },
+            ],
+          };
+        case "submitted": {
+          const { order, alreadyExisted } = outcome;
+          const text = alreadyExisted
+            ? `Order #${order.orderId} was already saved by an earlier submit of this draft; nothing new was created. ${order.itemCount} item(s), total ${order.total}.`
+            : `Created order #${order.orderId} (${order.orderDate}) from your draft: ${order.itemCount} item(s), total ${order.total}. The draft is now empty.`;
+          return {
+            content: [{ type: "text", text }],
+            structuredContent: { status: alreadyExisted ? "already_saved" : "created", order },
+          };
+        }
+      }
     },
   );
 
