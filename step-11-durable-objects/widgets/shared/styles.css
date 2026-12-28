@@ -1,0 +1,66 @@
+/*
+ * Shared look for every widget. Colours, fonts and radii come from the
+ * host's own CSS variables (set by useHostStyles), so the widget blends into
+ * Claude or ChatGPT in light and dark mode. The light-dark() values after
+ * each comma are only fallbacks for a host that sends no variables;
+ * useHostStyles sets color-scheme from the host's theme, which is what picks
+ * the light or the dark fallback.
+ */
+:root {
+  color-scheme: light dark;
+  --ink: var(--color-text-primary, light-dark(#14171a, #eceef1));
+  --sub: var(--color-text-secondary, light-dark(#5a6270, #a3abb6));
+  --line: var(--color-border-secondary, light-dark(#e3e6ea, #3a3f45));
+  --panel: var(--color-background-secondary, light-dark(#f6f7f9, #1f2226));
+  --danger: var(--color-text-danger, light-dark(#b42318, #f97066));
+  --ring: var(--color-ring-primary, light-dark(#2563eb, #60a5fa));
+  --radius: var(--border-radius-md, 8px);
+  --font: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+  --mono: var(--font-mono, ui-monospace, "Cascadia Mono", monospace);
+  --text-sm: var(--font-text-sm-size, 13px);
+  --text-md: var(--font-text-md-size, 14px);
+}
+
+/* Transparent, so the host's own card shows through. */
+html,
+body {
+  margin: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: var(--text-md);
+}
+
+body {
+  padding: calc(8px + var(--safe-top, 0px)) calc(8px + var(--safe-right, 0px))
+    calc(8px + var(--safe-bottom, 0px)) calc(8px + var(--safe-left, 0px));
+}
+
+.muted {
+  color: var(--sub);
+  font-size: var(--text-sm);
+}
+
+.error {
+  color: var(--danger);
+}
+
+button {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
