@@ -97,4 +97,41 @@
 			"new_sqlite_classes": ["UserState"],
 		},
 	],
+	// Bulk order import (PLAN.md). bulk_import_orders sends messages through
+	// the ORDER_IMPORTS binding, and this same Worker consumes them in its
+	// queue() handler. The step number in the queue names keeps step 13,
+	// which copies this config, from taking step 12's messages: a queue has
+	// only one consumer.
+	"queues": {
+		"producers": [
+			{
+				"queue": "learn-mcp-step-12-order-imports",
+				"binding": "ORDER_IMPORTS",
+			},
+		],
+		"consumers": [
+			{
+				"queue": "learn-mcp-step-12-order-imports",
+				// One message (up to 50 rows) per invocation: each message
+				// opens its own database connections, so this keeps every
+				// invocation small enough for Workers Free limits.
+				"max_batch_size": 1,
+				// Messages of one import wait on the same row lock anyway, and a
+				// waiting consumer holds a database connection, so run one at a time.
+				"max_concurrency": 1,
+				// Seconds to wait for a fuller batch; with a batch size of 1 a
+				// message is delivered as soon as it arrives.
+				"max_batch_timeout": 5,
+				// Retries for temporary errors (a lost connection, Neon down).
+				// After the last one the message goes to the dead-letter queue.
+				"max_retries": 3,
+				// Seconds before a retried message is delivered again, unless
+				// the consumer sets its own delaySeconds on msg.retry().
+				"retry_delay": 30,
+				// Where messages go after their last retry, instead of being
+				// deleted. Its consumer is added with the queue() handler.
+				"dead_letter_queue": "learn-mcp-step-12-order-imports-dlq",
+			},
+		],
+	},
 }
