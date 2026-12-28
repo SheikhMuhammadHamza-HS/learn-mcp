@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { userStateFor, WRITE_LIMIT, WRITE_WINDOW_MS, type UserStateOwner } from "../src/user-state";
-import { callTool, getCachedAccountIds, listTools } from "./helpers";
+import { callTool, createSecondTestAccount, getCachedAccountIds, listTools } from "./helpers";
 
 let ownerCount = 0;
 /** A fresh user in a fresh company, so every test gets its own empty object. */
@@ -108,5 +108,27 @@ describe("every write tool checks the limit first", () => {
 
     const read = await callTool("view_draft", {});
     expect(read.isError).toBeFalsy();
+  });
+
+  it("25 truly simultaneous add_to_draft calls through /mcp: exactly 20 go through, and the other 5 change nothing", async () => {
+    // A fresh account, so its limit is untouched by the test above. All 25
+    // calls are started before any is awaited, so they reach the user's
+    // object together, not one after another while the window refills.
+    const account = await createSecondTestAccount();
+    const results = await Promise.all(
+      Array.from({ length: 25 }, () => callTool("add_to_draft", { items: [{ productId: 1, quantity: 1 }] }, account.token)),
+    );
+    const passed = results.filter((result) => !result.isError);
+    const limited = results.filter(
+      (result) => result.isError && (result.content as Array<{ text: string }>)[0].text.startsWith("Rate limit reached"),
+    );
+    expect(passed).toHaveLength(WRITE_LIMIT);
+    expect(limited).toHaveLength(25 - WRITE_LIMIT);
+
+    // Each call that got through added 1; the refused ones added nothing.
+    const draft = (await callTool("view_draft", {}, account.token)).structuredContent as {
+      items: Array<{ productId: number; quantity: number }>;
+    };
+    expect(draft.items).toEqual([{ productId: 1, quantity: WRITE_LIMIT }]);
   });
 });
