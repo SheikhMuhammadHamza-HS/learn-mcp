@@ -26,6 +26,10 @@ function storeFor(owner: UserStateOwner): DraftStore {
   };
 }
 
+// A real, current time for draft changes: each change sets a clean-up alarm
+// 24 hours later, and a time long past would make that alarm fire mid-test.
+const NOW = Date.now();
+
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 /**
@@ -78,8 +82,8 @@ describe("UserState draft", () => {
   it("adds lines, merging the same product", async () => {
     const owner = newOwner();
     const state = userStateFor(owner);
-    await state.addToDraft(owner, { customerId: 7, items: [{ productId: 1, quantity: 2 }] }, 1);
-    await state.addToDraft(owner, { orderDate: "2026-12-28", items: [{ productId: 1, quantity: 3 }, { productId: 2, quantity: 1 }] }, 2);
+    await state.addToDraft(owner, { customerId: 7, items: [{ productId: 1, quantity: 2 }] }, NOW + 1);
+    await state.addToDraft(owner, { orderDate: "2026-12-28", items: [{ productId: 1, quantity: 3 }, { productId: 2, quantity: 1 }] }, NOW + 2);
     const view = await state.getDraft(owner);
     expect(view.draft).toEqual({
       customerId: 7,
@@ -88,15 +92,15 @@ describe("UserState draft", () => {
         { productId: 1, quantity: 5 },
         { productId: 2, quantity: 1 },
       ],
-      updatedAt: 2,
+      updatedAt: NOW + 2,
     });
   });
 
   it("refuses a change that would pass the per-line quantity cap, and adds none of it", async () => {
     const owner = newOwner();
     const state = userStateFor(owner);
-    await state.addToDraft(owner, { items: [{ productId: 1, quantity: 900 }] }, 1);
-    const result = await state.addToDraft(owner, { items: [{ productId: 2, quantity: 1 }, { productId: 1, quantity: 200 }] }, 2);
+    await state.addToDraft(owner, { items: [{ productId: 1, quantity: 900 }] }, NOW + 1);
+    const result = await state.addToDraft(owner, { items: [{ productId: 2, quantity: 1 }, { productId: 1, quantity: 200 }] }, NOW + 2);
     expect(result).toMatchObject({ ok: false, reason: "quantity_too_large" });
     expect((await state.getDraft(owner)).draft.items).toEqual([{ productId: 1, quantity: 900 }]);
   });
@@ -118,7 +122,7 @@ describe("claimSubmit", () => {
 
   it("refuses a draft without a customer or date", async () => {
     const owner = newOwner();
-    await userStateFor(owner).addToDraft(owner, { items: [{ productId: 1, quantity: 1 }] }, 1);
+    await userStateFor(owner).addToDraft(owner, { items: [{ productId: 1, quantity: 1 }] }, NOW + 1);
     expect(await userStateFor(owner).claimSubmit(owner, 1001)).toEqual({
       status: "incomplete",
       missing: ["customerId", "orderDate"],
@@ -143,7 +147,7 @@ describe("claimSubmit", () => {
     await fillDraft(owner);
     const state = userStateFor(owner);
     await state.claimSubmit(owner, 1001);
-    expect(await state.addToDraft(owner, { items: [{ productId: 9, quantity: 1 }] }, 2)).toEqual({
+    expect(await state.addToDraft(owner, { items: [{ productId: 9, quantity: 1 }] }, NOW + 2)).toEqual({
       ok: false,
       reason: "submit_pending",
       pendingOrderId: 1001,
@@ -151,7 +155,7 @@ describe("claimSubmit", () => {
     expect(await state.clearDraft(owner)).toEqual({ ok: false, reason: "submit_pending", pendingOrderId: 1001 });
 
     expect(await state.releaseSubmit(owner, 1001)).toBe(true);
-    expect((await state.addToDraft(owner, { items: [{ productId: 9, quantity: 1 }] }, 3)).ok).toBe(true);
+    expect((await state.addToDraft(owner, { items: [{ productId: 9, quantity: 1 }] }, NOW + 3)).ok).toBe(true);
   });
 
   it("only finishes the submit that holds the pending ID", async () => {
@@ -306,7 +310,7 @@ describe("submitDraft", () => {
 
   it("refuses an incomplete draft and leaves no pending order ID", async () => {
     const owner = newOwner();
-    await userStateFor(owner).addToDraft(owner, { items: [{ productId: 1, quantity: 1 }] }, 1);
+    await userStateFor(owner).addToDraft(owner, { items: [{ productId: 1, quantity: 1 }] }, NOW + 1);
     const orders = fakeOrders();
     expect(await submitDraft(storeFor(owner), orders.writer)).toEqual({
       kind: "incomplete",

@@ -21,6 +21,9 @@ export type WriteSlotResult =
   /** retryAfterSeconds: when the oldest call in the window drops out and a slot frees up. */
   | { allowed: false; retryAfterSeconds: number; retryAt: number };
 
+/** A draft untouched for this long is deleted by the object's alarm. */
+export const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+
 // The same caps create_order has, so a draft that fits here also fits there.
 export const MAX_DRAFT_LINES = 50;
 export const MAX_LINE_QUANTITY = 1000;
@@ -96,9 +99,11 @@ export type ClaimSubmitResult =
  * Nothing is kept in class fields between calls: the object can be evicted
  * whenever it is idle, and only storage survives that.
  *
- * Every method is synchronous inside the object (no await, no fetch), so
- * each one reads and writes as one step and two calls can never interleave
- * halfway through.
+ * Every method does its reads and writes as one step with no await in
+ * between, so two calls can never interleave halfway through. The only
+ * awaits are setAlarm and deleteAlarm at the end, which are storage
+ * operations: the object lets no other call in while they run. There is
+ * never a fetch, which would let one in.
  */
 export class UserState extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -205,7 +210,7 @@ export class UserState extends DurableObject<Env> {
    * submit is pending, because that submit is ordering exactly the draft it
    * claimed and a line added now would be silently left out of the order.
    */
-  addToDraft(owner: UserStateOwner, change: DraftChange, now: number): AddToDraftResult {
+  async addToDraft(owner: UserStateOwner, change: DraftChange, now: number): Promise<AddToDraftResult> {
     this.ensureOwner(owner);
     const pending = this.readSubmitState().pendingOrderId;
     if (pending !== null) return { ok: false, reason: "submit_pending", pendingOrderId: pending };
@@ -253,16 +258,21 @@ export class UserState extends DurableObject<Env> {
         );
       }
     });
+    // Every change pushes the clean-up back to 24 hours after it. One alarm
+    // per object: setting it again replaces the earlier one.
+    await this.ctx.storage.setAlarm(now + DRAFT_TTL_MS);
     return { ok: true, draft: this.readDraft() };
   }
 
   /** Empties the draft. Refused while a submit is pending, for the same reason as addToDraft. */
-  clearDraft(owner: UserStateOwner): ClearDraftResult {
+  async clearDraft(owner: UserStateOwner): Promise<ClearDraftResult> {
     this.ensureOwner(owner);
     const pending = this.readSubmitState().pendingOrderId;
     if (pending !== null) return { ok: false, reason: "submit_pending", pendingOrderId: pending };
     const removedLines = this.readDraft().items.length;
     this.deleteDraft();
+    // No draft, nothing to expire.
+    await this.ctx.storage.deleteAlarm();
     return { ok: true, removedLines };
   }
 
@@ -311,7 +321,7 @@ export class UserState extends DurableObject<Env> {
    * holds the pending ID can finish it; a second caller with the same ID
    * after it finished changes nothing. Returns whether this call finished it.
    */
-  completeSubmit(owner: UserStateOwner, orderId: number, order: SavedOrder): boolean {
+  async completeSubmit(owner: UserStateOwner, orderId: number, order: SavedOrder): Promise<boolean> {
     this.ensureOwner(owner);
     if (this.readSubmitState().pendingOrderId !== orderId) return false;
     this.ctx.storage.transactionSync(() => {
@@ -321,7 +331,43 @@ export class UserState extends DurableObject<Env> {
         JSON.stringify(order),
       );
     });
+    await this.ctx.storage.deleteAlarm();
     return true;
+  }
+
+  /**
+   * The clean-up alarm, set by addToDraft for 24 hours after the draft's
+   * last change. The runtime wakes the object for it even if no request has
+   * arrived for a day. It deletes a draft untouched for 24 hours together
+   * with any pending_order_id, so a submit that was left half done can't
+   * finish later from a draft the user no longer sees. (If that submit had
+   * already saved its order, the order stays in Neon; only the draft goes.)
+   *
+   * Alarms run at least once and may run twice, so this is safe to repeat:
+   * it decides from the stored updated_at, never from "the alarm fired".
+   */
+  async alarm(): Promise<void> {
+    await this.expireStaleDraft(Date.now());
+  }
+
+  /**
+   * The alarm's work, with the time passed in so tests can choose it.
+   * Returns what it did, for tests and logs.
+   */
+  async expireStaleDraft(now: number): Promise<"no_draft" | "expired" | "rescheduled"> {
+    const { updatedAt } = this.readDraft();
+    if (updatedAt === null) return "no_draft";
+    const expiresAt = updatedAt + DRAFT_TTL_MS;
+    if (now < expiresAt) {
+      // Fired early (or the draft changed since): wait for the real time.
+      await this.ctx.storage.setAlarm(expiresAt);
+      return "rescheduled";
+    }
+    this.ctx.storage.transactionSync(() => {
+      this.deleteDraft();
+      this.ctx.storage.sql.exec("update submit_state set pending_order_id = null where id = 1");
+    });
+    return "expired";
   }
 
   /**
