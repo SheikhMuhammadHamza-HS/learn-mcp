@@ -44,6 +44,7 @@ const validCalls: Record<string, Record<string, unknown>> = {
   submit_draft: {},
   clear_draft: {},
   bulk_import_orders: { csv: "order_date,customer_email,product_name,quantity\n2026-06-15,someone@example.com,Stapler,1" },
+  get_import_status: { importId: "00000000-0000-4000-8000-000000000000" },
 };
 
 /**

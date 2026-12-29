@@ -1,6 +1,6 @@
 # Step 12 plan: bulk order import with Cloudflare Queues
 
-Built: `bulk_import_orders`, the order-imports consumer and the dead-letter consumer. `get_import_status` is not built yet. Facts about Queues come from the Cloudflare docs (links at the end). What changed while building is listed in "Changes while building" below section 4.
+Built: `bulk_import_orders`, the order-imports consumer, the dead-letter consumer and `get_import_status`. Facts about Queues come from the Cloudflare docs (links at the end). What changed while building is listed in "Changes while building" below section 4.
 
 ## 1. Queues in plain words
 
@@ -38,9 +38,11 @@ Workers Free plan:
 - Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false` (each call is a new import), `openWorldHint: false`.
 
 **`get_import_status`** (read)
-- Input: `importId` (uuid), optional `failedLimit` (1 to 50, default 20) and `failedCursor` (row number) for paging.
+- Input: `importId` (uuid), optional `failedLimit` (1 to 50, default 10) and `failedCursor` (row number) for paging.
 - Reads `imports` plus counts from `import_rows`: `done`, `failed`, `pending = total - done - failed`, the status, and the first failed rows with their reasons (row number + reason, paged).
 - Reports `finished: true` once `done + failed = total`, or when the status is `refused` or `failed`.
+- **A refused or failed import is finished too**, and returns its `reason`. Its rows that were never processed are neither done nor failed, so they are counted as `notProcessed`, and `pending` is 0.
+- **Small answers with many failures:** one page of failed rows (`failedLimit`, default 10), a `nextFailedCursor` for the next page, and `topReasons`, the 5 most common failure reasons with how many rows each.
 - **Only the signed-in user's own imports:** the query filters on both `org_id` (the company) and `created_by` (the user), both from the verified tenant context. An import from another company, or by another user in the same company, reads as "not found". Row-level security still enforces the company on top of the filter.
 - Annotations: `readOnlyHint: true`.
 
@@ -133,6 +135,7 @@ One `queue()` handler, branching on `batch.queue`. With `max_batch_size: 1`, eac
 - **Customers are matched by email ignoring letter case, products by exact name.** A row that matches neither fails with a reason.
 - **A row's customer or product disappearing between the lookup and the insert** (`OrderValidationError` from the `create_order` path) is treated like a class 22 or 23 error: rolled back to its savepoint and recorded as failed.
 - **The dead-letter consumer doesn't re-check the user's role.** It only writes failure records, never orders. Its reason says the row gave up after 3 retries because of a server or database error.
+- **`get_import_status` returns `pending` and `notProcessed` separately**, so a stopped import never looks like it is still going. Its "not found" answer is the same for another company's import, another user's import and an ID that doesn't exist.
 - **Tests use fresh companies.** `import_rows` points at the orders it made and the connector role can't delete `import_rows`, so the consumer tests sign up a new company each and leave their rows on the step-12 branch. They never use the fixed companies that `test/tenancy/world.ts` empties.
 
 ## 4. Decisions (made)

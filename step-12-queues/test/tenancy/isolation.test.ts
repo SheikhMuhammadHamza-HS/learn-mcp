@@ -179,6 +179,8 @@ describe("every tool, called as company A with company B's identifiers smuggled 
         args: () => ({ csv: `${IMPORT_HEADER.join(",")}\n2031-03-15,${world.b.email},Zephyr-B Freezer,1`, ...smuggled() }),
       },
     ],
+    // A random import ID with B's company smuggled in: not found, and nothing of B.
+    get_import_status: [{ label: "an import ID, B's company smuggled in", args: () => ({ importId: crypto.randomUUID(), ...smuggled() }) }],
     // Same documentId as B's "discounts": must replace A's own document only.
     add_policy_document: [
       {
@@ -241,6 +243,14 @@ describe("what the attempts could have changed or learned, checked against the d
     // Not under B's company, in B's own database or in the shared one.
     expect(await importsIn(world.ctxB, world.b.orgId)).toEqual([]);
     expect(await importsIn({ ...world.ctxB, tier: "shared", databaseBinding: null }, world.b.orgId)).toEqual([]);
+
+    // A can read its own import; B's admin, given A's import ID, gets not found.
+    const own = await callTool("get_import_status", { importId }, world.a.token);
+    expect(own.isError).toBeFalsy();
+    const fromB = await callTool("get_import_status", { importId }, world.b.token);
+    expect(fromB.isError).toBe(true);
+    expect(resultText(fromB)).toMatch(/^No import /);
+    expect(fromB.structuredContent).toBeUndefined();
   });
 
   it("guessed customer and product ids: create_order is refused and B's orders are untouched", async () => {

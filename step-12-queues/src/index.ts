@@ -55,6 +55,7 @@ import {
   describeSchema,
   formatDesignComparison,
   formatQuestionResult,
+  getImportStatus,
   getSalesSummary,
   listOrderFormOptions,
   listOrders,
@@ -811,6 +812,134 @@ function createServer(caller: TenantContext | undefined) {
         ],
         structuredContent: result,
       };
+    },
+  );
+
+  server.registerTool(
+    "get_import_status",
+    {
+      title: "Check a bulk import",
+      description:
+        "See how one of your own bulk imports (started with bulk_import_orders) is going: how many rows are done, " +
+        "how many failed and why, and whether it is finished. Shows only imports you started yourself in this " +
+        "company. A refused or failed import is finished too, and its reason says why it stopped; its rows that " +
+        "were never processed are counted as notProcessed. Failed rows come a page at a time, by row number: pass " +
+        "nextFailedCursor back as failedCursor for the next page. topReasons sums up the most common failures, so " +
+        "you can tell the user what to fix without listing every row.",
+      inputSchema: z.object({
+        importId: z.uuid().describe("The importId bulk_import_orders returned."),
+        failedLimit: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .default(10)
+          .describe("How many failed rows to list on this page (1-50, default 10)."),
+        failedCursor: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("Leave out for the first page. For the next page, pass the nextFailedCursor from the last answer."),
+      }),
+      outputSchema: z.object({
+        importId: z.string(),
+        label: z.string().nullable().describe("The label given when the import started, or null."),
+        status: z
+          .enum(["queued", "running", "done", "refused", "failed"])
+          .describe("queued or running: still going. done: every row is done or failed. refused or failed: stopped early, see reason."),
+        finished: z.boolean().describe("True once the import will change no more: done, refused or failed."),
+        reason: z.string().nullable().describe("Why a refused or failed import stopped, or null."),
+        totalRows: z.number().int().describe("Rows in the CSV."),
+        done: z.number().int().describe("Rows imported as orders."),
+        failed: z.number().int().describe("Rows not imported, each with a reason."),
+        pending: z.number().int().describe("Rows still waiting to be processed (0 once the import is finished)."),
+        notProcessed: z.number().int().describe("Rows a refused or failed import never processed (0 otherwise)."),
+        failedRows: z
+          .array(z.object({ rowNumber: z.number().int().describe("The row's line number in the CSV."), reason: z.string() }))
+          .describe("One page of failed rows, by row number."),
+        nextFailedCursor: z.number().int().nullable().describe("Pass as failedCursor for the next page of failed rows, or null if none."),
+        topReasons: z
+          .array(z.object({ reason: z.string(), rows: z.number().int() }))
+          .describe('Up to 5 most common failure reasons, with how many rows each. The value a reason quotes is shown as "...", so rows that failed the same way with different values count together; failedRows has the real values.'),
+        createdAt: z.string().describe("When the import started (UTC)."),
+        finishedAt: z.string().nullable().describe("When it finished (UTC), or null."),
+      }),
+      annotations: {
+        title: "Check a bulk import",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ importId, failedLimit, failedCursor }) => {
+      if (!caller) return noCallerError();
+      let view;
+      try {
+        view = await forTenant(caller, (client) =>
+          getImportStatus(client, caller.orgId, caller.userId, importId, { failedLimit, failedAfter: failedCursor ?? 0 }),
+        );
+      } catch (error) {
+        console.error("get_import_status failed:", error);
+        return { isError: true, content: [{ type: "text", text: "Could not read the import just now. Try again in a minute." }] };
+      }
+      if (!view) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `No import ${importId} that you started in this company. Check the importId that bulk_import_orders returned.`,
+            },
+          ],
+        };
+      }
+
+      // A refused or failed import stopped early: its unprocessed rows are
+      // neither done nor failed, and nothing more will happen to them.
+      const stopped = view.status === "refused" || view.status === "failed";
+      const finished = stopped || view.status === "done";
+      const untouched = Math.max(0, view.totalRows - view.done - view.failed);
+      const lastShown = view.failedRows.at(-1);
+      const result = {
+        importId: view.importId,
+        label: view.label,
+        status: view.status,
+        finished,
+        reason: view.reason,
+        totalRows: view.totalRows,
+        done: view.done,
+        failed: view.failed,
+        pending: finished ? 0 : untouched,
+        notProcessed: stopped ? untouched : 0,
+        failedRows: view.failedRows,
+        nextFailedCursor: view.moreFailedRows && lastShown ? lastShown.rowNumber : null,
+        topReasons: view.topReasons,
+        createdAt: view.createdAt,
+        finishedAt: view.finishedAt,
+      };
+
+      const parts = [
+        `Import ${importId}${view.label ? ` (${view.label})` : ""} is ${view.status}${finished ? ", finished" : ", still going"}.`,
+        `${view.done} done, ${view.failed} failed` +
+          (result.pending > 0 ? `, ${result.pending} waiting` : "") +
+          (result.notProcessed > 0 ? `, ${result.notProcessed} not processed` : "") +
+          ` of ${view.totalRows} rows.`,
+      ];
+      if (view.reason) parts.push(`Reason: ${view.reason}`);
+      if (view.topReasons.length > 0) {
+        parts.push(`Most common failures: ${view.topReasons.map((r) => `${r.rows} row(s): ${r.reason}`).join(" | ")}`);
+      }
+      // Some clients show the model only the text, so this page's failed rows
+      // go here too, with their real values.
+      if (view.failedRows.length > 0) {
+        parts.push(`Failed rows on this page: ${view.failedRows.map((r) => `row ${r.rowNumber}: ${r.reason}`).join(" | ")}`);
+      }
+      if (result.nextFailedCursor !== null) {
+        parts.push(`More failed rows: call again with failedCursor ${result.nextFailedCursor}.`);
+      }
+      return { content: [{ type: "text", text: parts.join(" ") }], structuredContent: result };
     },
   );
 

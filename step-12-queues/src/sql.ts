@@ -1016,3 +1016,95 @@ export async function updateImportProgress(
   );
   return { done, failed, finished };
 }
+
+// --- get_import_status (step 12) -------------------------------------
+
+export interface ImportStatusView {
+  importId: string;
+  label: string | null;
+  status: ImportStatus;
+  totalRows: number;
+  done: number;
+  failed: number;
+  reason: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  /** One page of failed rows, by row number, after the cursor. */
+  failedRows: Array<{ rowNumber: number; reason: string }>;
+  /** True when there are more failed rows after this page. */
+  moreFailedRows: boolean;
+  /** The most common failure reasons and how many rows each, so many failures stay a short answer. */
+  topReasons: Array<{ reason: string; rows: number }>;
+}
+
+/**
+ * One of the caller's own imports: the company is set for the transaction
+ * and checked here, and created_by must be the caller, so another user in
+ * the same company gets null, like another company does. Returns at most
+ * `failedLimit` failed rows after row `failedAfter`, and the 5 most common
+ * failure reasons.
+ */
+export async function getImportStatus(
+  client: Client,
+  orgId: string,
+  userId: string,
+  importId: string,
+  page: { failedLimit: number; failedAfter: number },
+): Promise<ImportStatusView | null> {
+  const { rows: records } = await client.query<{
+    label: string | null;
+    status: ImportStatus;
+    total_rows: number;
+    reason: string | null;
+    created_at: string;
+    finished_at: string | null;
+  }>(
+    `select label, status, total_rows, reason,
+            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at,
+            to_char(finished_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as finished_at
+       from imports where org_id = $1 and import_id = $2 and created_by = $3`,
+    [orgId, importId, userId],
+  );
+  const record = records[0];
+  if (!record) return null;
+
+  const { rows: counts } = await client.query<{ done: number; failed: number }>(
+    `select count(*) filter (where status = 'done')::int as done,
+            count(*) filter (where status = 'failed')::int as failed
+       from import_rows where org_id = $1 and import_id = $2`,
+    [orgId, importId],
+  );
+  // One extra row tells whether there is another page.
+  const { rows: failedPage } = await client.query<{ row_number: number; error: string }>(
+    `select row_number, error from import_rows
+      where org_id = $1 and import_id = $2 and status = 'failed' and row_number > $3
+      order by row_number limit $4`,
+    [orgId, importId, page.failedAfter, page.failedLimit + 1],
+  );
+  // Grouped on the reason with its quoted value masked, so 500 different
+  // unknown emails count as one reason with 500 rows, not 500 reasons. Each
+  // reason the consumer writes quotes at most one value, and that value may
+  // itself hold a double quote, so everything from the first quote to the
+  // last is masked. failedRows keeps the real values.
+  const { rows: reasons } = await client.query<{ error: string; rows: number }>(
+    `select regexp_replace(error, '".*"', '"..."') as error, count(*)::int as rows from import_rows
+      where org_id = $1 and import_id = $2 and status = 'failed'
+      group by 1 order by count(*) desc, min(row_number) limit 5`,
+    [orgId, importId],
+  );
+
+  return {
+    importId,
+    label: record.label,
+    status: record.status,
+    totalRows: record.total_rows,
+    done: counts[0].done,
+    failed: counts[0].failed,
+    reason: record.reason,
+    createdAt: record.created_at,
+    finishedAt: record.finished_at,
+    failedRows: failedPage.slice(0, page.failedLimit).map((row) => ({ rowNumber: row.row_number, reason: row.error })),
+    moreFailedRows: failedPage.length > page.failedLimit,
+    topReasons: reasons.map((row) => ({ reason: row.error, rows: row.rows })),
+  };
+}
