@@ -43,6 +43,7 @@ const validCalls: Record<string, Record<string, unknown>> = {
   view_draft: {},
   submit_draft: {},
   clear_draft: {},
+  bulk_import_orders: { csv: "order_date,customer_email,product_name,quantity\n2026-06-15,someone@example.com,Stapler,1" },
 };
 
 /**
@@ -133,6 +134,10 @@ describe("access after removal", () => {
     const denied = await callTool("update_company_settings", { currency: "EUR" }, memberInB.token);
     expect(denied.isError).toBe(true);
     expect(resultText(denied)).toContain("403");
+    // Bulk import is admin-only too, so a member of B can't queue orders into B.
+    const importDenied = await callTool("bulk_import_orders", validCalls.bulk_import_orders, memberInB.token);
+    expect(importDenied.isError).toBe(true);
+    expect(resultText(importDenied)).toContain("403");
   });
 
   // A's draft in B lives in the object org:<B>:user:<A>. Built while A is a

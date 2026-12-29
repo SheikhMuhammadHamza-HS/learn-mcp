@@ -80,6 +80,7 @@ const validWriteCalls: Record<string, Record<string, unknown>> = {
   update_company_playbook: { salesTargets: ["Rate limit check target"] },
   invite_member: { email: "rate-limit@example.com" },
   remove_member: { email: "rate-limit@example.com" },
+  bulk_import_orders: { csv: "order_date,customer_email,product_name,quantity\n2026-12-01,rate-limit@example.com,Stapler,1" },
 };
 
 describe("every write tool checks the limit first", () => {

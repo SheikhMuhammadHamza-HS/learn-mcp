@@ -843,3 +843,39 @@ export function formatDesignComparison(differences: DesignComparison): string {
   }
   return lines.join("\n");
 }
+
+// --- bulk_import_orders: the imports record (step 12) ----------------
+
+export interface NewImport {
+  importId: string;
+  createdBy: string;
+  label: string | null;
+  totalRows: number;
+}
+
+/**
+ * Records a new import as queued, for the caller's company. Called inside
+ * forTenant before any message is sent, so the consumer always finds the
+ * import it is working on. The org_id is set here as well as checked by
+ * row-level security, like every write in this file.
+ */
+export async function createImport(client: Client, orgId: string, input: NewImport): Promise<void> {
+  await client.query(
+    "insert into imports (org_id, import_id, created_by, label, total_rows) values ($1, $2, $3, $4, $5)",
+    [orgId, input.importId, input.createdBy, input.label, input.totalRows],
+  );
+}
+
+/**
+ * Marks an import failed with a reason the user can read, only while it is
+ * still queued or running, so a finished import is never overwritten.
+ * Used when its messages could not be sent. Returns whether it changed.
+ */
+export async function markImportFailed(client: Client, orgId: string, importId: string, reason: string): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `update imports set status = 'failed', reason = $3, finished_at = now()
+      where org_id = $1 and import_id = $2 and status in ('queued', 'running')`,
+    [orgId, importId, reason],
+  );
+  return (rowCount ?? 0) > 0;
+}

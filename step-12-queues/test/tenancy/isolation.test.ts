@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { forTenant } from "../../src/db";
+import { IMPORT_HEADER, type ImportMessage } from "../../src/imports";
 import { BUSINESS_QUESTIONS, COMPARE_QUESTIONS, SALES_SUMMARY_GROUPINGS } from "../../src/sql";
 import { tenantKey, tenantObjectName } from "../../src/tenant";
 import { userStateFor } from "../../src/user-state";
@@ -38,7 +39,17 @@ vi.setConfig({ testTimeout: 120_000, hookTimeout: 180_000 });
 
 let world: World;
 
+/**
+ * Every message bulk_import_orders sends in this file, caught by a spy
+ * instead of going to the local queue (no consumer reads it here).
+ */
+const sentImports: ImportMessage[] = [];
+
 beforeAll(async () => {
+  vi.spyOn(env.ORDER_IMPORTS, "sendBatch").mockImplementation(async (batch) => {
+    for (const request of batch) sentImports.push(request.body as ImportMessage);
+    return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } } as QueueSendBatchResponse;
+  });
   world = await buildWorld(DEDICATED_FIXTURES.isolation, { seed: true });
   // Company B changes its settings and reads them back, so its settings
   // are in the KV cache under B's own key when A starts guessing.
@@ -160,6 +171,14 @@ describe("every tool, called as company A with company B's identifiers smuggled 
     find_products: [
       { label: "B's own description, word for word", args: () => ({ need: B_PRODUCT_DESCRIPTION, limit: 5, ...smuggled() }) },
     ],
+    // A CSV naming B's admin and B's product, B's company smuggled in: the
+    // import must be A's own, and the reply must echo nothing of B.
+    bulk_import_orders: [
+      {
+        label: "B's admin and product in the CSV, B's company smuggled in",
+        args: () => ({ csv: `${IMPORT_HEADER.join(",")}\n2031-03-15,${world.b.email},Zephyr-B Freezer,1`, ...smuggled() }),
+      },
+    ],
     // Same documentId as B's "discounts": must replace A's own document only.
     add_policy_document: [
       {
@@ -196,6 +215,34 @@ describe("every tool, called as company A with company B's identifiers smuggled 
 });
 
 describe("what the attempts could have changed or learned, checked against the database", () => {
+  it("bulk_import_orders with B smuggled in records the import for A only and sends A's envelope", async () => {
+    const before = sentImports.length;
+    const result = await callTool(
+      "bulk_import_orders",
+      { csv: `${IMPORT_HEADER.join(",")}\n2031-03-15,${world.b.email},Zephyr-B Freezer,1`, ...smuggled() },
+      world.a.token,
+    );
+    expect(result.isError).toBeFalsy();
+    const { importId } = result.structuredContent as { importId: string };
+
+    const sent = sentImports.slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].envelope).toMatchObject({ orgId: world.a.orgId, userId: world.a.userId });
+
+    const importsIn = (ctx: typeof world.ctxA, orgId: string) =>
+      forTenant(ctx, async (client) => {
+        const { rows } = await client.query<{ org_id: string; created_by: string }>(
+          "select org_id, created_by from imports where org_id = $1 and import_id = $2",
+          [orgId, importId],
+        );
+        return rows;
+      });
+    expect(await importsIn(world.ctxA, world.a.orgId)).toEqual([{ org_id: world.a.orgId, created_by: world.a.userId }]);
+    // Not under B's company, in B's own database or in the shared one.
+    expect(await importsIn(world.ctxB, world.b.orgId)).toEqual([]);
+    expect(await importsIn({ ...world.ctxB, tier: "shared", databaseBinding: null }, world.b.orgId)).toEqual([]);
+  });
+
   it("guessed customer and product ids: create_order is refused and B's orders are untouched", async () => {
     const result = await callTool(
       "create_order",

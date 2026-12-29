@@ -17,7 +17,17 @@ import { consentPage } from "./pages/consent";
 import { acceptInvitationPage } from "./pages/accept-invitation";
 import { selectCompanyPage } from "./pages/select-company";
 import { forTenant, lookupTenantRoute, withDb } from "./db";
-import { requireAdmin, resolveTenant, type TenantContext } from "./tenant";
+import { requireAdmin, resolveTenant, tenantEnvelope, type TenantContext } from "./tenant";
+import {
+  CsvFormatError,
+  IMPORT_HEADER,
+  MAX_CSV_CHARACTERS,
+  MAX_IMPORT_ROWS,
+  ROWS_PER_MESSAGE,
+  buildImportMessages,
+  prepareImport,
+  sendImportMessages,
+} from "./imports";
 import { companySettingsSchema, getSettings, updateSettings } from "./settings";
 import { companyPlaybookSchema, updatePlaybook } from "./playbook";
 import { workerEmbedder } from "./embed";
@@ -37,6 +47,7 @@ import {
   SALES_SUMMARY_GROUPINGS,
   compareResults,
   createOrder,
+  createImport,
   createOrderOnce,
   describeSchema,
   formatDesignComparison,
@@ -44,6 +55,7 @@ import {
   getSalesSummary,
   listOrderFormOptions,
   listOrders,
+  markImportFailed,
   OrderValidationError,
   reserveOrderId,
   runBusinessQuestion,
@@ -672,6 +684,126 @@ function createServer(caller: TenantContext | undefined) {
           {
             type: "text",
             text: `Created order #${result.orderId} (${result.orderDate}) for customer ${customerId}: ${result.itemCount} item(s), total ${result.total}.`,
+          },
+        ],
+        structuredContent: result,
+      };
+    },
+  );
+
+  // --- Bulk import (step 12, PLAN.md): the tool only checks the CSV,
+  // records the import and queues its rows, then answers straight away. The
+  // orders are written later by this Worker's queue consumer, which re-checks
+  // the user's membership and role before every message.
+
+  server.registerTool(
+    "bulk_import_orders",
+    {
+      title: "Bulk import orders from CSV",
+      description:
+        "Import many orders at once from CSV text, for your own company. Admins only. " +
+        `The first line must be exactly: ${IMPORT_HEADER.join(",")}. Each row after it is one order with one ` +
+        "product: order_date as YYYY-MM-DD, the email of an existing customer, the exact name of an existing " +
+        `product and a whole-number quantity. At most ${MAX_IMPORT_ROWS} rows and ${MAX_CSV_CHARACTERS} characters. ` +
+        "Prices come from the current catalog, so an old order gets today's price. This call only checks the " +
+        "header, row count and field lengths, then queues the rows and returns an importId straight away; the " +
+        "orders are created in the background, and a row with a bad value fails on its own with a reason. Call " +
+        "get_import_status with the importId to follow progress. Calling this twice with the same CSV imports " +
+        "the orders twice. Use create_order instead for one or a few orders.",
+      inputSchema: z.object({
+        csv: z
+          .string()
+          .min(1)
+          .max(MAX_CSV_CHARACTERS)
+          .describe(`The whole CSV, header line included (at most ${MAX_CSV_CHARACTERS} characters).`),
+        label: z
+          .string()
+          .trim()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe('An optional short name for this import, e.g. "December orders from the old system".'),
+      }),
+      outputSchema: z.object({
+        importId: z.string().describe("The new import's id. Pass it to get_import_status."),
+        status: z.literal("queued").describe("Always queued: the rows wait on the queue to be imported."),
+        totalRows: z.number().int().describe("How many CSV rows were queued."),
+        messages: z.number().int().describe(`How many queue messages the rows were split into (${ROWS_PER_MESSAGE} rows each).`),
+      }),
+      annotations: {
+        title: "Bulk import orders from CSV",
+        // Writes orders (in the background), but never changes or deletes
+        // existing data, and each call is a new import, so not idempotent.
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ csv, label }) => {
+      if (!caller) return noCallerError();
+      // Admin-only (PLAN.md decision D1), checked again by the consumer.
+      const denied = requireAdmin(caller, "bulk_import_orders");
+      if (denied) return denied;
+      const limited = await writeLimitReached(caller);
+      if (limited) return limited;
+
+      let rows;
+      try {
+        rows = prepareImport(csv);
+      } catch (error) {
+        if (error instanceof CsvFormatError) {
+          return { isError: true, content: [{ type: "text", text: `${error.message} Nothing was queued.` }] };
+        }
+        throw error;
+      }
+
+      const importId = crypto.randomUUID();
+      const messages = buildImportMessages(tenantEnvelope(caller), importId, rows);
+      try {
+        await forTenant(caller, (client) =>
+          createImport(client, caller.orgId, { importId, createdBy: caller.userId, label: label ?? null, totalRows: rows.length }),
+        );
+      } catch (error) {
+        console.error("bulk_import_orders could not record the import:", error);
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Could not start the import just now. Nothing was queued or written. Try again in a minute." }],
+        };
+      }
+
+      try {
+        await sendImportMessages(env.ORDER_IMPORTS, messages);
+      } catch (error) {
+        console.error("bulk_import_orders could not queue import", importId, error);
+        // Some messages may already be on the queue. Marking the import
+        // failed makes the consumer acknowledge them and write nothing.
+        try {
+          await forTenant(caller, (client) =>
+            markImportFailed(client, caller.orgId, importId, "Its rows could not be queued. No orders were imported; send the CSV again."),
+          );
+        } catch (markError) {
+          console.error("bulk_import_orders could not mark import failed", importId, markError);
+        }
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Could not queue import ${importId}, so it is marked failed and no orders will be imported from it. Send the CSV again.`,
+            },
+          ],
+        };
+      }
+
+      const result = { importId, status: "queued" as const, totalRows: rows.length, messages: messages.length };
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Queued import ${importId}: ${rows.length} row(s) in ${messages.length} message(s). ` +
+              "The orders are created in the background. Call get_import_status with this importId to see progress and any failed rows.",
           },
         ],
         structuredContent: result,
