@@ -1,0 +1,16 @@
+order_date,customer_email,product_name,quantity
+2026-12-01,ayesha.raza@example.com,Notebook,10
+2026-12-02,bilal.ahmed@example.com,Ballpoint Pen,50
+2026-12-03,sana.khan@example.com,Stapler,2
+2026-02-30,usman.tariq@example.com,Desk Organizer,3
+2026-12-05,mehak.fatima@example.com,Sticky Notes,20
+2026-12-06,danish.iqbal@example.com,Whiteboard Marker,12
+2026-12-07,zara.malik@example.com,Binder Clip,30
+2026-12-08,imran.qureshi@example.com,Highlighter,15
+2026-12-09,ayesha.raza@example.com,Binder Clip,40
+2026-12-10,bilal.ahmed@example.com,Glue Stick,5
+2026-12-11,sana.khan@example.com,Notebook,8
+2026-12-12,usman.tariq@example.com,Highlighter,6
+2026-12-13,mehak.fatima@example.com,Ballpoint Pen,abc
+2026-12-14,danish.iqbal@example.com,Desk Organizer,1
+2026-12-15,imran.qureshi@example.com,Stapler,4
