@@ -3,9 +3,16 @@ import type { TenantEnvelope } from "./tenant";
 
 // Bulk order import, the producer side (PLAN.md section 2): read the CSV,
 // check its header and size limits, split the rows into messages and send
-// them to the order-imports queue. The consumer side comes in the next
-// prompt. No database or tenant lookups here, so every rule in this file
-// can be tested without Neon.
+// them to the order-imports queue. The consumer side is in
+// src/import-consumer.ts. No database or tenant lookups here, so every rule
+// in this file can be tested without Neon.
+
+// The queue names in wrangler.jsonc. The step number in them keeps a later
+// step, which copies this config, from taking this step's messages.
+export const ORDER_IMPORTS_QUEUE = "learn-mcp-step-12-order-imports";
+export const ORDER_IMPORTS_DLQ = "learn-mcp-step-12-order-imports-dlq";
+/** The main consumer's max_retries in wrangler.jsonc, quoted in the dead-letter reason. */
+export const ORDER_IMPORTS_MAX_RETRIES = 3;
 
 /** The CSV's first line, exactly. One row is one order with one product (decision D2). */
 export const IMPORT_HEADER = ["order_date", "customer_email", "product_name", "quantity"] as const;

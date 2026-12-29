@@ -129,8 +129,26 @@
 				// the consumer sets its own delaySeconds on msg.retry().
 				"retry_delay": 30,
 				// Where messages go after their last retry, instead of being
-				// deleted. Its consumer is added with the queue() handler.
+				// deleted. Consumed below.
 				"dead_letter_queue": "learn-mcp-step-12-order-imports-dlq",
+			},
+			// The dead-letter queue's consumer marks each of its messages' rows
+			// failed with a reason, so an import whose messages ran out of
+			// retries still finishes. It must be deployed with the main one: on
+			// Workers Free an unconsumed message is deleted after 24 hours.
+			{
+				"queue": "learn-mcp-step-12-order-imports-dlq",
+				// Same reasons as above: one message per invocation, one at a time.
+				"max_batch_size": 1,
+				"max_concurrency": 1,
+				"max_batch_timeout": 5,
+				// Retries for temporary errors only. With no dead-letter queue of
+				// its own, a message that fails these too is deleted, and its
+				// import would stay "running" for ever. So it gets more tries than
+				// the main queue: 10 retries, waiting 30 s more each time (about
+				// 27 minutes in all), ride out a short database outage.
+				"max_retries": 10,
+				"retry_delay": 30,
 			},
 		],
 	},

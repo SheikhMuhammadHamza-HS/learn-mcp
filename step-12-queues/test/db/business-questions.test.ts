@@ -182,7 +182,9 @@ describe("cross-tenant isolation across every business question and describe_sch
         [OTHER_ORG_ID, EXTRA_ORDER_ID, EXTRA_PRODUCT_ID, EXTRA_PRICE],
       );
     });
-  });
+    // seedCompany copies the whole demo data over the network to Neon, which
+    // can take longer than the default 30 s hook timeout on a slow connection.
+  }, 90_000);
 
   it("describe_schema's row counts differ exactly as set up, for both companies", async () => {
     const demo = await withTenant(client, DEMO_ORG_ID, () => describeSchema(client, DEMO_ORG_ID));

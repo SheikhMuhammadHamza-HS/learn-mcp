@@ -76,6 +76,7 @@ Neon implements "database per tenant" as one Neon project per tenant. This step 
 | 13 | Auth database (D1) | Auth data only, keyed by organization ID. | Stays the one source of membership and roles for both tiers. A dedicated company gets no D1 of its own. |
 | 14 | Migrations and seed scripts | Run against one database from `.env.migrate`. | A new npm script loops over every database listed in `tenants`. |
 | 15 | Tests | `test/tenancy.test.ts`, `test/tenancy-matrix.test.ts`, `test/db/*`. | Done: `test/tenancy/` has two companies (one shared, one dedicated) and every attempt from prompt 7. See the results section below. |
+| 16 | Queue `learn-mcp-step-12-order-imports` and its dead-letter queue (step 12) | Not present before step 12. | `bulk_import_orders` (admin only) records the import under the caller's company and user, then sends rows in `tenantEnvelope(caller)`. The consumer (`src/import-consumer.ts`) takes the company and user only from the envelope, re-reads the user's role in D1 before every message and refuses the import if they are no longer an admin, reaches Neon only through `forTenant` (so row-level security applies on both tiers), and ignores a message whose import isn't that company's and that user's. Tests: `test/import-consumer.test.ts`, plus `bulk_import_orders` in `test/tenancy/isolation.test.ts` and `test/tenancy/membership.test.ts`. |
 
 ## Left open on purpose
 

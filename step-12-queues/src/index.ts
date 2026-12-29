@@ -23,11 +23,14 @@ import {
   IMPORT_HEADER,
   MAX_CSV_CHARACTERS,
   MAX_IMPORT_ROWS,
+  ORDER_IMPORTS_DLQ,
+  ORDER_IMPORTS_QUEUE,
   ROWS_PER_MESSAGE,
   buildImportMessages,
   prepareImport,
   sendImportMessages,
 } from "./imports";
+import { handleDeadLetterBatch, handleImportBatch } from "./import-consumer";
 import { companySettingsSchema, getSettings, updateSettings } from "./settings";
 import { companyPlaybookSchema, updatePlaybook } from "./playbook";
 import { workerEmbedder } from "./embed";
@@ -1904,5 +1907,17 @@ export default {
     if (url.pathname === "/accept-invitation" && request.method === "GET") return acceptInvitationPage();
     if (url.pathname === "/accept-invitation" && request.method === "POST") return acceptInvitationRequest(request);
     return auth.handler(request);
+  },
+
+  // The order-imports queue and its dead-letter queue (wrangler.jsonc), both
+  // consumed by this same Worker. See src/import-consumer.ts for which
+  // errors retry a message and which are acknowledged.
+  async queue(batch: MessageBatch<unknown>, _env: Env, _ctx: ExecutionContext): Promise<void> {
+    if (batch.queue === ORDER_IMPORTS_QUEUE) return handleImportBatch(batch);
+    if (batch.queue === ORDER_IMPORTS_DLQ) return handleDeadLetterBatch(batch);
+    // Not a queue this Worker should consume (a config mistake): acknowledge
+    // so the messages don't loop, and say so in the log.
+    console.error(`queue(): unexpected queue ${batch.queue}; acknowledging ${batch.messages.length} message(s) without handling them.`);
+    batch.ackAll();
   },
 } satisfies ExportedHandler<Env>;

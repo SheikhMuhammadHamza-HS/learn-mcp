@@ -1,6 +1,6 @@
 # Step 12 plan: bulk order import with Cloudflare Queues
 
-Plan only. Nothing here is built yet. Facts about Queues come from the Cloudflare docs (links at the end).
+Built: `bulk_import_orders`, the order-imports consumer and the dead-letter consumer. `get_import_status` is not built yet. Facts about Queues come from the Cloudflare docs (links at the end). What changed while building is listed in "Changes while building" below section 4.
 
 ## 1. Queues in plain words
 
@@ -53,7 +53,9 @@ Workers Free plan:
 
 The step number in the names keeps step 13, which copies this config, from taking step 12's messages.
 
-Planned `wrangler.jsonc` settings for the main consumer: **`max_batch_size: 1`**, **`max_concurrency: 1`**, `max_batch_timeout: 5`, `max_retries: 3`, `retry_delay: 30`, `dead_letter_queue: "learn-mcp-step-12-order-imports-dlq"`. The DLQ consumer: **`max_batch_size: 1`**, **`max_concurrency: 1`**, `max_retries: 3`.
+Planned `wrangler.jsonc` settings for the main consumer: **`max_batch_size: 1`**, **`max_concurrency: 1`**, `max_batch_timeout: 5`, `max_retries: 3`, `retry_delay: 30`, `dead_letter_queue: "learn-mcp-step-12-order-imports-dlq"`. The DLQ consumer: **`max_batch_size: 1`**, **`max_concurrency: 1`**, `max_batch_timeout: 5`, **`max_retries: 10`**, `retry_delay: 30`.
+
+Why 10 retries on the DLQ consumer, more than the main queue's 3: the DLQ has no dead-letter queue of its own, so a DLQ message that fails every try is deleted, and its import would stay `running` for ever. 10 retries, waiting 30 seconds more each time, cover about 27 minutes, enough to ride out a short database outage, and well inside the 24-hour retention.
 
 Why a batch size of 1: each message already carries up to 50 rows and opens its own database connections (the D1 membership check, the tenant route lookup and one `forTenant`). One message per invocation keeps each invocation's connections and subrequests small, to stay within Workers Free limits.
 
@@ -121,7 +123,17 @@ One `queue()` handler, branching on `batch.queue`. With `max_batch_size: 1`, eac
 - Validate the body. Then read the import with the **same `select ... for update` lock** as the main consumer, filtered by `org_id` and `import_id`, **before** counting or writing any rows. This way the DLQ consumer and a main-queue message for the same import never count rows at the same time, so the finished check can't miss a row or finish the import twice.
 - If the import doesn't belong to `envelope.orgId`, or is already `refused` or `failed`, `ack` and write nothing.
 - Otherwise insert every row of the message as `failed` with "Gave up after 3 retries; try this row again", using `on conflict do nothing`, so rows that already succeeded stay `done`. Then, still holding the lock, finish the import if all its rows are counted, and `ack`.
+- A temporary error here retries the DLQ message too, up to 10 times (see the queue settings above).
 - This way an import whose messages ran out of retries still finishes, instead of waiting forever. Because Free plan retention is 24 hours, the DLQ consumer must be deployed together with the main consumer.
+
+## Changes while building
+
+- **The import must be this user's too.** `lockImport` reads `created_by`, and both consumers ignore (ack, write nothing) a message whose envelope user isn't the one who started the import, as well as one whose import isn't the envelope's company. `refuseImport` also filters on `created_by`.
+- **Rows with the wrong number of fields** reject the whole CSV in `bulk_import_orders`, naming the lines, because such a row can't be put in a message. Fields are trimmed before their length is checked.
+- **Customers are matched by email ignoring letter case, products by exact name.** A row that matches neither fails with a reason.
+- **A row's customer or product disappearing between the lookup and the insert** (`OrderValidationError` from the `create_order` path) is treated like a class 22 or 23 error: rolled back to its savepoint and recorded as failed.
+- **The dead-letter consumer doesn't re-check the user's role.** It only writes failure records, never orders. Its reason says the row gave up after 3 retries because of a server or database error.
+- **Tests use fresh companies.** `import_rows` points at the orders it made and the connector role can't delete `import_rows`, so the consumer tests sign up a new company each and leave their rows on the step-12 branch. They never use the fixed companies that `test/tenancy/world.ts` empties.
 
 ## 4. Decisions (made)
 

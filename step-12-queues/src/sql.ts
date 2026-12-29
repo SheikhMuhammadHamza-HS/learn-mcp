@@ -879,3 +879,140 @@ export async function markImportFailed(client: Client, orgId: string, importId: 
   );
   return (rowCount ?? 0) > 0;
 }
+
+// --- The order-imports queue consumer (step 12) ----------------------
+
+export type ImportStatus = "queued" | "running" | "done" | "refused" | "failed";
+
+/**
+ * Reads an import and locks its row until the transaction ends, or returns
+ * null if this company has no such import. Every message of one import, on
+ * the main queue and the dead-letter queue, takes this same lock first, so
+ * they run one at a time and their row counts never race.
+ */
+export async function lockImport(
+  client: Client,
+  orgId: string,
+  importId: string,
+): Promise<{ status: ImportStatus; totalRows: number; createdBy: string } | null> {
+  const { rows } = await client.query<{ status: ImportStatus; total_rows: number; created_by: string }>(
+    "select status, total_rows, created_by from imports where org_id = $1 and import_id = $2 for update",
+    [orgId, importId],
+  );
+  return rows[0] ? { status: rows[0].status, totalRows: rows[0].total_rows, createdBy: rows[0].created_by } : null;
+}
+
+/**
+ * Marks an import refused with a reason, only while it is still queued or
+ * running, so a redelivered message can never turn a finished import into
+ * a refused one, and only if this user started it. Returns whether it changed.
+ */
+export async function refuseImport(
+  client: Client,
+  orgId: string,
+  importId: string,
+  createdBy: string,
+  reason: string,
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `update imports set status = 'refused', reason = $4, finished_at = now()
+      where org_id = $1 and import_id = $2 and created_by = $3 and status in ('queued', 'running')`,
+    [orgId, importId, createdBy, reason],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/**
+ * Claims one CSV row for this delivery by inserting it as done. Returns
+ * false when the row already exists: an earlier delivery of the same
+ * message handled it, so this one must skip it. This primary-key insert is
+ * what stops a retried message from creating a second order.
+ */
+export async function claimImportRow(client: Client, orgId: string, importId: string, rowNumber: number): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `insert into import_rows (org_id, import_id, row_number, status) values ($1, $2, $3, 'done')
+     on conflict (org_id, import_id, row_number) do nothing`,
+    [orgId, importId, rowNumber],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/** Links a claimed row to the order it created. */
+export async function setImportRowOrder(client: Client, orgId: string, importId: string, rowNumber: number, orderId: number): Promise<void> {
+  await client.query(
+    "update import_rows set order_id = $4 where org_id = $1 and import_id = $2 and row_number = $3",
+    [orgId, importId, rowNumber, orderId],
+  );
+}
+
+/**
+ * Records a row as failed with a reason. Inserts it, or turns a row this
+ * same delivery just claimed into a failed one; a row that an earlier
+ * delivery already finished is left alone. Returns whether it changed.
+ */
+export async function recordImportRowFailed(
+  client: Client,
+  orgId: string,
+  importId: string,
+  rowNumber: number,
+  reason: string,
+  options: { overwriteClaimed: boolean },
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    options.overwriteClaimed
+      ? `insert into import_rows (org_id, import_id, row_number, status, error) values ($1, $2, $3, 'failed', $4)
+         on conflict (org_id, import_id, row_number) do update set status = 'failed', error = excluded.error, order_id = null`
+      : `insert into import_rows (org_id, import_id, row_number, status, error) values ($1, $2, $3, 'failed', $4)
+         on conflict (org_id, import_id, row_number) do nothing`,
+    [orgId, importId, rowNumber, reason],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/** A customer of this company by email, ignoring letter case, or null. */
+export async function findCustomerIdByEmail(client: Client, orgId: string, email: string): Promise<number | null> {
+  const { rows } = await client.query<{ customer_id: number }>(
+    "select customer_id from customers where org_id = $1 and lower(email) = lower($2) order by customer_id limit 1",
+    [orgId, email],
+  );
+  return rows[0]?.customer_id ?? null;
+}
+
+/** A product of this company by its exact name, or null. */
+export async function findProductIdByName(client: Client, orgId: string, name: string): Promise<number | null> {
+  const { rows } = await client.query<{ product_id: number }>(
+    "select product_id from products where org_id = $1 and name = $2",
+    [orgId, name],
+  );
+  return rows[0]?.product_id ?? null;
+}
+
+/**
+ * Counts the import's rows and moves its status on: done once every row is
+ * done or failed, otherwise running. Only a queued or running import moves,
+ * so a refused or failed one stays as it is. Call while holding lockImport.
+ */
+export async function updateImportProgress(
+  client: Client,
+  orgId: string,
+  importId: string,
+  totalRows: number,
+): Promise<{ done: number; failed: number; finished: boolean }> {
+  const { rows } = await client.query<{ done: number; failed: number }>(
+    `select count(*) filter (where status = 'done')::int as done,
+            count(*) filter (where status = 'failed')::int as failed
+       from import_rows where org_id = $1 and import_id = $2`,
+    [orgId, importId],
+  );
+  const { done, failed } = rows[0];
+  const finished = done + failed >= totalRows;
+  await client.query(
+    finished
+      ? `update imports set status = 'done', finished_at = now()
+          where org_id = $1 and import_id = $2 and status in ('queued', 'running')`
+      : `update imports set status = 'running'
+          where org_id = $1 and import_id = $2 and status = 'queued'`,
+    [orgId, importId],
+  );
+  return { done, failed, finished };
+}
